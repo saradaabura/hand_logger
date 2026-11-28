@@ -48,14 +48,44 @@ public:
   }
 };
 
-uint8_t mputc(uint8_t x, uint8_t y, uint16_t code) {
-  int16_t pos; // フォントデータテーブルコード
-  if ( (pos = findcode(code)) < 0) 
-    return 0;
-  uint8_t width = isZenkaku(code) ? 8: 4;  // フォント幅の取得
-  canvas.fillRect(x,y, getFontTableAddress()+pos*7 ,0, width, 7, TFT_WHITE); // フォント描画
+LGFX display;
+static LGFX_Sprite canvas(&display);
 
-  return width;
+Adafruit_MCP23X17 mcp;
+
+SparkFun_LSM6DSV16X lsm6ds;
+
+sfe_lsm_data_t accelData;
+sfe_lsm_data_t gyroData;
+
+PTSolns_AHTx aht;
+
+uint8_t mputc(uint8_t x, uint8_t y, uint16_t code)
+{
+    // フォントテーブルから文字コードを検索
+    int16_t pos = findcode(code);
+    if (pos < 0)
+        return 0;
+    // 全角・半角の判定
+    uint8_t width = isZenkaku(code) ? 8 : 4;
+    // フォントデータのアドレスを取得
+    const uint8_t* font = getFontTableAddress() + pos * 7;
+
+    // 7行分のフォントデータを描画
+    for (uint8_t row = 0; row < 7; row++)
+    {
+        uint8_t bits = font[row];
+        // 横方向のドットを確認
+        for (uint8_t col = 0; col < width; col++)
+        {
+            if (bits & (0x80 >> col))
+            {
+                canvas.drawPixel(x + col, y + row, TFT_WHITE);
+            }
+        }
+    }
+
+    return width;
 }
 
 // 指定位置に文字列表示
@@ -80,18 +110,6 @@ void mprint(uint8_t x, uint8_t y, const char* str) {
       break; // 文末に達した
   }
 }
-
-LGFX display;
-static LGFX_Sprite canvas(&display);
-
-Adafruit_MCP23X17 mcp;
-
-SparkFun_LSM6DSV16X lsm6ds;
-
-sfe_lsm_data_t accelData;
-sfe_lsm_data_t gyroData;
-
-PTSolns_AHTx aht;
 
 void SD_about()
 {
