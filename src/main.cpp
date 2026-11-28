@@ -2,7 +2,7 @@
 #include <Wire.h>
 #include <SPI.h>
 #include <LovyanGFX.hpp>
-#include <misakiUFT16.h>
+#include <misakiUTF16.h>
 #include <Adafruit_MCP23X17.h>
 #include <SparkFun_LSM6DSV16X.h>
 #include <PTSolns_AHTx.h>
