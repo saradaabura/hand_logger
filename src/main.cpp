@@ -1,9 +1,18 @@
 #include <Arduino.h>
 #include <Wire.h>
+#include <SPI.h>
 #include <LovyanGFX.hpp>
 #include <Adafruit_MCP23X17.h>
 #include <SparkFun_LSM6DSV16X.h>
 #include <PTSolns_AHTx.h>
+#include <SD.h>
+
+
+// SPI設定
+#define SD_CS    4   // D3
+#define SD_SCK   7   // D8
+#define SD_MISO  8   // D9
+#define SD_MOSI  9   // D10
 
 // SSD1306設定(LovyanGFXのLGFX_Device)
 class LGFX : public lgfx::LGFX_Device
@@ -49,6 +58,29 @@ sfe_lsm_data_t gyroData;
 
 PTSolns_AHTx aht;
 
+void SD_about()
+{
+    Serial.println("SDカード情報:");
+    uint8_t cardType = SD.cardType();
+    switch (cardType) {
+        case CARD_MMC:
+            Serial.println("MMC");
+            break;
+        case CARD_SD:
+            Serial.println("SDSC");
+            break;
+        case CARD_SDHC:
+            Serial.println("SDHC");
+            break;
+        default:
+            Serial.println("UNKNOWN");
+            break;
+    }
+    uint64_t cardSize = SD.cardSize() / (1024 * 1024);
+    Serial.print("Card Size: ");
+    Serial.print(cardSize);
+    Serial.println(" MB");
+}
 void setup()
 {
   Serial.begin(115200);
@@ -114,6 +146,17 @@ void setup()
       Serial.println("初期化失敗");
        for(;;){}
     }
+    Serial.println("SDカードを初期化中...");
+    pinMode(SD_CS, OUTPUT);
+    digitalWrite(SD_CS, HIGH);
+    // SD SPI初期化
+    SPI.begin(SD_SCK, SD_MISO, SD_MOSI, SD_CS);
+    if (!SD.begin(SD_CS, SPI, 400000)) {
+        Serial.println("初期化(マウント)失敗");
+        return;
+    }
+    // シリアルにSDカード情報を表示
+    SD_about();
 
   display.setCursor(0, 0);
   display.println("ALL OK");
