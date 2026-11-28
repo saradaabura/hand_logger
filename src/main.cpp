@@ -7,13 +7,18 @@
 #include <SparkFun_LSM6DSV16X.h>
 #include <PTSolns_AHTx.h>
 #include <SD.h>
+#include <TinyGPSPlus.h>
 
+// UART設定
+static const int RXPin = D7, TXPin = D6;
+static const uint32_t GPSBaud = 115200;
 
 // SPI設定
 #define SD_CS    4   // D3
 #define SD_SCK   7   // D8
 #define SD_MISO  8   // D9
 #define SD_MOSI  9   // D10
+
 
 // SSD1306設定(LovyanGFXのLGFX_Device)
 class LGFX : public lgfx::LGFX_Device
@@ -54,11 +59,49 @@ static LGFX_Sprite canvas(&display);
 Adafruit_MCP23X17 mcp;
 
 SparkFun_LSM6DSV16X lsm6ds;
-
 sfe_lsm_data_t accelData;
 sfe_lsm_data_t gyroData;
 
 PTSolns_AHTx aht;
+
+TinyGPSPlus gps;
+HardwareSerial gpsuart(1);
+
+// GSVセンテンスから視界内の衛星数を取得
+TinyGPSCustom gsvGN(gps, "GNGSV", 3);
+TinyGPSCustom gsvGP(gps, "GPGSV", 3);
+TinyGPSCustom gsvGL(gps, "GLGSV", 3);
+TinyGPSCustom gsvGA(gps, "GAGSV", 3);
+TinyGPSCustom gsvGB(gps, "GBGSV", 3);
+TinyGPSCustom gsvBD(gps, "BDGSV", 3);
+TinyGPSCustom gsvGQ(gps, "GQGSV", 3);
+TinyGPSCustom gsvQZ(gps, "QZGSV", 3);
+
+// 衛星数の保存
+int satsGN = -1;
+int satsGP = -1;
+int satsGL = -1;
+int satsGA = -1;
+int satsGB = -1;
+int satsBD = -1;
+int satsGQ = -1;
+int satsQZ = -1;
+
+// 最終更新時刻
+uint32_t timeGN = 0;
+uint32_t timeGP = 0;
+uint32_t timeGL = 0;
+uint32_t timeGA = 0;
+uint32_t timeGB = 0;
+uint32_t timeBD = 0;
+uint32_t timeGQ = 0;
+uint32_t timeQZ = 0;
+
+static void smartDelay(unsigned long ms);
+static void printFloat(float val, bool valid, int len, int prec);
+static void printInt(unsigned long val, bool valid, int len);
+static void printDateTime(TinyGPSDate &d, TinyGPSTime &t);
+static void printStr(const char *str, int len);
 
 uint8_t mputc(uint8_t x, uint8_t y, uint16_t code)
 {
@@ -134,6 +177,84 @@ void SD_about()
     Serial.print(cardSize);
     Serial.println(" MB");
 }
+
+// GSVから衛星数を更新
+void updateGSV(
+    TinyGPSCustom &field,
+    int &count,
+    uint32_t &lastUpdate)
+{
+    if (field.isUpdated())
+    {
+        const char *value = field.value();
+
+        if (value != nullptr && value[0] != '\0')
+        {
+            count = atoi(value);
+            lastUpdate = millis();
+        }
+        else
+        {
+            count = -1;
+        }
+    }
+}
+
+// 最終更新から10秒以内か確認
+bool isGSVFresh(int count, uint32_t lastUpdate)
+{
+    return count >= 0 &&
+           (uint32_t)(millis() - lastUpdate) < 10000;
+}
+
+// 視界内の衛星数を取得
+int getSatellitesInView()
+{
+    // GNがあれば全体の集計値を優先
+    if (isGSVFresh(satsGN, timeGN))
+        return satsGN;
+
+    // GNがない場合は各衛星システムの値を合計
+    int total = 0;
+    bool found = false;
+    if (isGSVFresh(satsGP, timeGP))
+    {
+        total += satsGP;
+        found = true;
+    }
+    if (isGSVFresh(satsGL, timeGL))
+    {
+        total += satsGL;
+        found = true;
+    }
+    if (isGSVFresh(satsGA, timeGA))
+    {
+        total += satsGA;
+        found = true;
+    }
+    if (isGSVFresh(satsGB, timeGB))
+    {
+        total += satsGB;
+        found = true;
+    }
+    if (isGSVFresh(satsBD, timeBD))
+    {
+        total += satsBD;
+        found = true;
+    }
+    if (isGSVFresh(satsGQ, timeGQ))
+    {
+        total += satsGQ;
+        found = true;
+    }
+    if (isGSVFresh(satsQZ, timeQZ))
+    {
+        total += satsQZ;
+        found = true;
+    }
+    return found ? total : -1;
+}
+
 void setup()
 {
   Serial.begin(115200);
@@ -211,6 +332,7 @@ void setup()
     lsm6ds.enableGyroLP1Filter();
     lsm6ds.setGyroLP1Bandwidth(LSM6DSV16X_GY_ULTRA_LIGHT);
     // AHT21Bの初期化
+    Serial.println("AHT21Bを初期化中...");
     if (!aht.begin()) 
     { 
       Serial.println("初期化失敗");
@@ -228,11 +350,62 @@ void setup()
     // シリアルにSDカード情報を表示
     SD_about();
 
+    // GPS UART初期化
+    Serial.println("GPS UARTを初期化中...");
+    gpsuart.begin(GPSBaud, SERIAL_8N1, RXPin, TXPin);
+
+
   canvas.setCursor(0, 0);
   canvas.println("ALL OK");
   canvas.pushSprite(0, 0);
 }
 
+void loop()
+{
+  printInt(gps.satellites.value(), gps.satellites.isValid(), 5);
+  printFloat(gps.hdop.hdop(), gps.hdop.isValid(), 6, 1);
+  printFloat(gps.location.lat(), gps.location.isValid(), 11, 6);
+  printFloat(gps.location.lng(), gps.location.isValid(), 12, 6);
+  printInt(gps.location.age(), gps.location.isValid(), 5);
+  printDateTime(gps.date, gps.time);
+  printFloat(gps.altitude.meters(), gps.altitude.isValid(), 7, 2);
+  printFloat(gps.course.deg(), gps.course.isValid(), 7, 2);
+  printFloat(gps.speed.kmph(), gps.speed.isValid(), 6, 2);
+  printStr(gps.course.isValid() ? TinyGPSPlus::cardinal(gps.course.deg()) : "*** ", 6);
+
+  unsigned long distanceKmToLondon =
+    (unsigned long)TinyGPSPlus::distanceBetween(
+      gps.location.lat(),
+      gps.location.lng(),
+      LONDON_LAT, 
+      LONDON_LON) / 1000;
+  printInt(distanceKmToLondon, gps.location.isValid(), 9);
+
+  double courseToLondon =
+    TinyGPSPlus::courseTo(
+      gps.location.lat(),
+      gps.location.lng(),
+      LONDON_LAT, 
+      LONDON_LON);
+
+  printFloat(courseToLondon, gps.location.isValid(), 7, 2);
+
+  const char *cardinalToLondon = TinyGPSPlus::cardinal(courseToLondon);
+
+  printStr(gps.location.isValid() ? cardinalToLondon : "*** ", 6);
+
+  printInt(gps.charsProcessed(), true, 6);
+  printInt(gps.sentencesWithFix(), true, 10);
+  printInt(gps.failedChecksum(), true, 9);
+  Serial.println();
+  
+  smartDelay(1000);
+
+  if (millis() > 5000 && gps.charsProcessed() < 10)
+    Serial.println(F("No GPS data received: check wiring"));
+}
+/*
+美咲フォントテスト
 void loop()
 {
     bool button1 = !mcp.digitalRead(0);
@@ -243,11 +416,8 @@ void loop()
 
     // Misakiフォントで日本語を描画
     mprint(0, 0, "ボタン状態:");
-
     mprint(0, 8, button1 ? "ボタン1: オン" : "ボタン1: オフ");
-
     mprint(0, 16, button2 ? "ボタン2: オン" : "ボタン2: オフ");
-
     mprint(0, 24, button3 ? "ボタン3: オン" : "ボタン3: オフ");
 
     // OLEDに転送
@@ -256,6 +426,7 @@ void loop()
     delay(70);
 }
 
+*/
 /*
 テスト動作
 void loop()
@@ -339,3 +510,83 @@ void loop()
   delay(70);
 }
 */
+
+static void smartDelay(unsigned long ms)
+{
+  unsigned long start = millis();
+  do 
+  {
+    while (ss.available())
+      gps.encode(ss.read());
+  } while (millis() - start < ms);
+}
+
+static void printFloat(float val, bool valid, int len, int prec)
+{
+  if (!valid)
+  {
+    while (len-- > 1)
+      Serial.print('*');
+    Serial.print(' ');
+  }
+  else
+  {
+    Serial.print(val, prec);
+    int vi = abs((int)val);
+    int flen = prec + (val < 0.0 ? 2 : 1); // . and -
+    flen += vi >= 1000 ? 4 : vi >= 100 ? 3 : vi >= 10 ? 2 : 1;
+    for (int i=flen; i<len; ++i)
+      Serial.print(' ');
+  }
+  smartDelay(0);
+}
+
+static void printInt(unsigned long val, bool valid, int len)
+{
+  char sz[32] = "*****************";
+  if (valid)
+    sprintf(sz, "%ld", val);
+  sz[len] = 0;
+  for (int i=strlen(sz); i<len; ++i)
+    sz[i] = ' ';
+  if (len > 0) 
+    sz[len-1] = ' ';
+  Serial.print(sz);
+  smartDelay(0);
+}
+
+static void printDateTime(TinyGPSDate &d, TinyGPSTime &t)
+{
+  if (!d.isValid())
+  {
+    Serial.print(F("********** "));
+  }
+  else
+  {
+    char sz[32];
+    sprintf(sz, "%02d/%02d/%02d ", d.month(), d.day(), d.year());
+    Serial.print(sz);
+  }
+  
+  if (!t.isValid())
+  {
+    Serial.print(F("******** "));
+  }
+  else
+  {
+    char sz[32];
+    sprintf(sz, "%02d:%02d:%02d ", t.hour(), t.minute(), t.second());
+    Serial.print(sz);
+  }
+
+  printInt(d.age(), d.isValid(), 5);
+  smartDelay(0);
+}
+
+static void printStr(const char *str, int len)
+{
+  int slen = strlen(str);
+  for (int i=0; i<len; ++i)
+    Serial.print(i<slen ? str[i] : ' ');
+  smartDelay(0);
+}
