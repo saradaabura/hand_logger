@@ -142,15 +142,32 @@ void setup()
 
   // OLEDの初期化
   Serial.println("LGFXを初期化中...");
+
   if (!display.init())
   {
-    Serial.println("初期化失敗");
-    while (1) { delay(100); }
+      Serial.println("OLED初期化失敗");
+      while (1) { delay(100); }
   }
+
+  // Spriteの描画領域を確保
+  canvas.setColorDepth(16);
+
+  if (canvas.createSprite(128, 64) == nullptr)
+  {
+      Serial.println("Sprite作成失敗");
+      while (1) { delay(100); }
+  }
+
+  // canvasの初期設定
   canvas.fillScreen(TFT_BLACK);
   canvas.setTextSize(1);
   canvas.setTextColor(TFT_WHITE);
   canvas.setCursor(0, 0);
+
+  canvas.println("OLED READY");
+
+  // 実際のOLEDに転送
+  canvas.pushSprite(0, 0);
 
   // MCP23017の初期化(アドレス 0x20)
   Serial.println("MCP23017を初期化中...");
@@ -211,8 +228,9 @@ void setup()
     // シリアルにSDカード情報を表示
     SD_about();
 
-  display.setCursor(0, 0);
+  canvas.setCursor(0, 0);
   canvas.println("ALL OK");
+  canvas.pushSprite(0, 0);
 }
 
 void loop()
