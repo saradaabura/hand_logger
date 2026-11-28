@@ -2,7 +2,7 @@
 #include <Wire.h>
 #include <SPI.h>
 #include <LovyanGFX.hpp>
-#include <misaki>
+#include <misakiUFT16.h>
 #include <Adafruit_MCP23X17.h>
 #include <SparkFun_LSM6DSV16X.h>
 #include <PTSolns_AHTx.h>
@@ -256,22 +256,22 @@ void loop()
         Serial.print(gyroData.zData);
         Serial.println(" ");
         // OLEDに表示
-        display.println("Accelerometer: ");
-        display.print("X: ");
-        display.print(accelData.xData);
-        display.print(" ");
-        display.print("Y: ");
-        display.print(accelData.yData);
-        display.println("Gyroscope: ");
-        display.print("X: ");
-        display.print(gyroData.xData);
-        display.print(" ");
-        display.print("Y: ");
-        display.print(gyroData.yData);
-        display.println(" ");
-        display.print("Z: ");
-        display.print(gyroData.zData);
-        display.println(" ");
+        canvas.println("Accelerometer: ");
+        canvas.print("X: ");
+        canvas.print(accelData.xData);
+        canvas.print(" ");
+        canvas.print("Y: ");
+        canvas.print(accelData.yData);
+        canvas.println("Gyroscope: ");
+        canvas.print("X: ");
+        canvas.print(gyroData.xData);
+        canvas.print(" ");
+        canvas.print("Y: ");
+        canvas.print(gyroData.yData);
+        canvas.println(" ");
+        canvas.print("Z: ");
+        canvas.print(gyroData.zData);
+        canvas.println(" ");
     }
     */
 
