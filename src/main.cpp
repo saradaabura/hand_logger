@@ -2,6 +2,7 @@
 #include <Wire.h>
 #include <SPI.h>
 #include <LovyanGFX.hpp>
+#include <misaki>
 #include <Adafruit_MCP23X17.h>
 #include <SparkFun_LSM6DSV16X.h>
 #include <PTSolns_AHTx.h>
@@ -47,7 +48,41 @@ public:
   }
 };
 
+uint8_t mputc(uint8_t x, uint8_t y, uint16_t code) {
+  int16_t pos; // フォントデータテーブルコード
+  if ( (pos = findcode(code)) < 0) 
+    return 0;
+  uint8_t width = isZenkaku(code) ? 8: 4;  // フォント幅の取得
+  canvas.fillRect(x,y, getFontTableAddress()+pos*7 ,0, width, 7, TFT_WHITE); // フォント描画
+
+  return width;
+}
+
+// 指定位置に文字列表示
+void mprint(uint8_t x, uint8_t y, const char* str) {
+  uint16_t utf16;
+  int8_t   len;
+  uint8_t width;
+  
+  while(1) {
+    len = charUTF8toUTF16(&utf16, str); // 先頭文字のutf16コードの取得
+    if (!len) 
+      break;  // コードエラー   
+    width = mputc(x, y, utf16); // 1文字表示
+    if (!width)
+      break;
+    x+=width;
+    if (x >= 120) {
+      x = 0; y+=8;
+    }
+    str+=len;
+    if (!*str)
+      break; // 文末に達した
+  }
+}
+
 LGFX display;
+static LGFX_Sprite canvas(&display);
 
 Adafruit_MCP23X17 mcp;
 
@@ -60,7 +95,7 @@ PTSolns_AHTx aht;
 
 void SD_about()
 {
-    Serial.println("SDカード情報:");
+    Serial.printf("SDカード情報:");
     uint8_t cardType = SD.cardType();
     switch (cardType) {
         case CARD_MMC:
@@ -94,17 +129,17 @@ void setup()
     Serial.println("初期化失敗");
     while (1) { delay(100); }
   }
-  display.fillScreen(TFT_BLACK);
-  display.setTextSize(1);
-  display.setTextColor(TFT_WHITE);
-  display.setCursor(0, 0);
+  canvas.fillScreen(TFT_BLACK);
+  canvas.setTextSize(1);
+  canvas.setTextColor(TFT_WHITE);
+  canvas.setCursor(0, 0);
 
   // MCP23017の初期化(アドレス 0x20)
   Serial.println("MCP23017を初期化中...");
   if (!mcp.begin_I2C(0x20, &Wire)) {
     Serial.println("MCP23017が見つかりませんでした。");
-    display.setCursor(0, 20);
-    display.println("初期化失敗");
+    canvas.setCursor(0, 20);
+    canvas.println("初期化失敗");
     while (1) { delay(100); }
   }
   // ボタン入力　設定
@@ -159,7 +194,7 @@ void setup()
     SD_about();
 
   display.setCursor(0, 0);
-  display.println("ALL OK");
+  canvas.println("ALL OK");
 }
 
 void loop()
@@ -172,25 +207,27 @@ void loop()
   float humidity;
   AHTxStatus st = aht.readTemperatureHumidity(temp, humidity, 120);
 
-  display.fillRect(0, 10, 128, 54, TFT_BLACK);
-  display.setCursor(0, 10);
-  display.print("Button1: ");
-  display.println(button1 ? "Pressed" : "Released");
-  display.print("Button2: ");
-  display.println(button2 ? "Pressed" : "Released");
-  display.print("Button3: ");
-  display.println(button3 ? "Pressed" : "Released");
+  canvas.fillScreen(TFT_BLACK);
+  canvas.setCursor(0, 0);
+  canvas.print("Button1: ");
+  canvas.println(button1 ? "Pressed" : "Released");
+  canvas.print("Button2: ");
+  canvas.println(button2 ? "Pressed" : "Released");
+  canvas.print("Button3: ");
+  canvas.println(button3 ? "Pressed" : "Released");
 
   if (st == AHTX_OK) {
-    display.print("Temp: ");
-    display.print(temp);
-    display.println(" C");
-    display.print("Humidity: ");
-    display.print(humidity);
-    display.println(" %");
+    canvas.print("Temp: ");
+    canvas.print(temp);
+    canvas.println(" C");
+    canvas.print("Humidity: ");
+    canvas.print(humidity);
+    canvas.println(" %");
   } else {
-    display.println("AHTx Error");
+    canvas.println("AHTx Error");
   }
+
+  canvas.pushSprite(0, 0);
 
   /*
   IMU使うとき用に...
