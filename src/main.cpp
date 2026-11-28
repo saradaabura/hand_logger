@@ -2,6 +2,7 @@
 #include <Wire.h>
 #include <LovyanGFX.hpp>
 #include <Adafruit_MCP23X17.h>
+#include <SparkFun_LSM6DSV16X.h>
 
 // SSD1306設定(LovyanGFXのLGFX_Device)
 class LGFX : public lgfx::LGFX_Device
@@ -40,6 +41,11 @@ LGFX display;
 
 Adafruit_MCP23X17 mcp;
 
+SparkFun_LSM6DSV16X lsm6ds;
+
+sfe_lsm_data_t accelData;
+sfe_lsm_data_t gyroData;
+
 void setup()
 {
   Serial.begin(115200);
@@ -53,7 +59,6 @@ void setup()
     Serial.println("初期化失敗");
     while (1) { delay(100); }
   }
-  display.setRotation(2);
   display.fillScreen(TFT_BLACK);
   display.setTextSize(1);
   display.setTextColor(TFT_WHITE);
@@ -71,6 +76,35 @@ void setup()
   mcp.pinMode(0, INPUT_PULLUP);
   mcp.pinMode(1, INPUT_PULLUP);
   mcp.pinMode(2, INPUT_PULLUP);
+
+  // LSM6DSV16Xの初期化
+  Serial.println("LSM6DSV16Xを初期化中...");
+  if (!lsm6ds.begin())
+    {
+        Serial.println("Did not begin, check your wiring and/or I2C address!");
+        while (1)
+            ;
+    }
+  lsm6ds.deviceReset();
+  while (!lsm6ds.getDeviceReset())
+    {
+        delay(1);
+    }
+      lsm6ds.enableBlockDataUpdate();
+    // Set the output data rate and precision of the accelerometer
+    lsm6ds.setAccelDataRate(LSM6DSV16X_ODR_AT_7Hz5);
+    lsm6ds.setAccelFullScale(LSM6DSV16X_16g);
+    // Set the output data rate and precision of the gyroscope
+    lsm6ds.setGyroDataRate(LSM6DSV16X_ODR_AT_15Hz);
+    lsm6ds.setGyroFullScale(LSM6DSV16X_2000dps);
+    // Enable filter settling.
+    lsm6ds.enableFilterSettling();
+    // Turn on the accelerometer's filter and apply settings.
+    lsm6ds.enableAccelLP2Filter();
+    lsm6ds.setAccelLP2Bandwidth(LSM6DSV16X_XL_STRONG);
+    // Turn on the gyroscope's filter and apply settings.
+    lsm6ds.enableGyroLP1Filter();
+    lsm6ds.setGyroLP1Bandwidth(LSM6DSV16X_GY_ULTRA_LIGHT);
 
   display.setCursor(0, 20);
   display.println("ALL OK");
@@ -90,6 +124,48 @@ void loop()
   display.println(button2 ? "Pressed" : "Released");
   display.print("Button3: ");
   display.println(button3 ? "Pressed" : "Released");
+  if (lsm6ds.checkStatus())
+    {
+        lsm6ds.getAccel(&accelData);
+        lsm6ds.getGyro(&gyroData);
+        Serial.print("Accelerometer: ");
+        Serial.print("X: ");
+        Serial.print(accelData.xData);
+        Serial.print(" ");
+        Serial.print("Y: ");
+        Serial.print(accelData.yData);
+        Serial.print(" ");
+        Serial.print("Z: ");
+        Serial.print(accelData.zData);
+        Serial.println(" ");
+        Serial.print("Gyroscope: ");
+        Serial.print("X: ");
+        Serial.print(gyroData.xData);
+        Serial.print(" ");
+        Serial.print("Y: ");
+        Serial.print(gyroData.yData);
+        Serial.print(" ");
+        Serial.print("Z: ");
+        Serial.print(gyroData.zData);
+        Serial.println(" ");
+        // OLEDに表示
+        display.println("Accelerometer: ");
+        display.print("X: ");
+        display.print(accelData.xData);
+        display.print(" ");
+        display.print("Y: ");
+        display.print(accelData.yData);
+        display.println("Gyroscope: ");
+        display.print("X: ");
+        display.print(gyroData.xData);
+        display.print(" ");
+        display.print("Y: ");
+        display.print(gyroData.yData);
+        display.println(" ");
+        display.print("Z: ");
+        display.print(gyroData.zData);
+        display.println(" ");
+    }
 
   delay(70);
 }
