@@ -75,3 +75,21 @@ void setup()
   display.setCursor(0, 20);
   display.println("ALL OK");
 }
+
+void loop()
+{
+  // ボタンの状態を読み取る
+  bool button1 = !mcp.digitalRead(0); // ボタン1
+  bool button2 = !mcp.digitalRead(1); // ボタン2
+  bool button3 = !mcp.digitalRead(2); // ボタン3
+  display.fillRect(0, 40, 128, 24, TFT_BLACK);
+  display.setCursor(0, 40);
+  display.print("Button1: ");
+  display.println(button1 ? "Pressed" : "Released");
+  display.print("Button2: ");
+  display.println(button2 ? "Pressed" : "Released");
+  display.print("Button3: ");
+  display.println(button3 ? "Pressed" : "Released");
+
+  delay(70);
+}
