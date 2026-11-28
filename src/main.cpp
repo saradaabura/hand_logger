@@ -235,6 +235,26 @@ void setup()
 
 void loop()
 {
+  // misakiUTF16のテスト
+  bool button1 = !mcp.digitalRead(0); // ボタン1
+  bool button2 = !mcp.digitalRead(1); // ボタン2
+  bool button3 = !mcp.digitalRead(2); // ボタン3
+  canvas.fillScreen(TFT_BLACK);
+  canvas.setCursor(0, 0);
+  canvas.println("ボタン状態:");
+  canvas.print("ボタン1: ");
+  canvas.println(button1 ? "オン" : "オフ");
+  canvas.print("ボタン2: ");
+  canvas.println(button2 ? "オン" : "オフ");
+  canvas.print("ボタン3: ");
+  canvas.println(button3 ? "オン" : "オフ");
+  canvas.pushSprite(0, 0);
+}
+
+/*
+テスト動作
+void loop()
+{
   // ボタンの状態を読み取る
   bool button1 = !mcp.digitalRead(0); // ボタン1
   bool button2 = !mcp.digitalRead(1); // ボタン2
@@ -309,7 +329,8 @@ void loop()
         canvas.print(gyroData.zData);
         canvas.println(" ");
     }
-    */
+    
 
   delay(70);
 }
+*/
