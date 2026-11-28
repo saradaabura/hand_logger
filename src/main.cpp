@@ -3,6 +3,7 @@
 #include <LovyanGFX.hpp>
 #include <Adafruit_MCP23X17.h>
 #include <SparkFun_LSM6DSV16X.h>
+#include <PTSolns_AHTx.h>
 
 // SSD1306設定(LovyanGFXのLGFX_Device)
 class LGFX : public lgfx::LGFX_Device
@@ -46,6 +47,8 @@ SparkFun_LSM6DSV16X lsm6ds;
 sfe_lsm_data_t accelData;
 sfe_lsm_data_t gyroData;
 
+PTSolns_AHTx aht;
+
 void setup()
 {
   Serial.begin(115200);
@@ -81,7 +84,7 @@ void setup()
   Serial.println("LSM6DSV16Xを初期化中...");
   if (!lsm6ds.begin(Wire, 0x6A))
     {
-        Serial.println("Did not begin, check your wiring and/or I2C address!");
+        Serial.println("初期化失敗");
         while (1)
             ;
     }
@@ -105,6 +108,12 @@ void setup()
     // Turn on the gyroscope's filter and apply settings.
     lsm6ds.enableGyroLP1Filter();
     lsm6ds.setGyroLP1Bandwidth(LSM6DSV16X_GY_ULTRA_LIGHT);
+    // AHT21Bの初期化
+    if (!aht.begin()) 
+    { 
+      Serial.println("初期化失敗");
+       for(;;){}
+    }
 
   display.setCursor(0, 0);
   display.println("ALL OK");
@@ -116,6 +125,10 @@ void loop()
   bool button1 = !mcp.digitalRead(0); // ボタン1
   bool button2 = !mcp.digitalRead(1); // ボタン2
   bool button3 = !mcp.digitalRead(2); // ボタン3
+  float temp;
+  float humidity;
+  AHTxStatus st = aht.readTemperatureHumidity(temp, humidity, 120);
+
   display.fillRect(0, 10, 128, 54, TFT_BLACK);
   display.setCursor(0, 10);
   display.print("Button1: ");
@@ -124,6 +137,20 @@ void loop()
   display.println(button2 ? "Pressed" : "Released");
   display.print("Button3: ");
   display.println(button3 ? "Pressed" : "Released");
+
+  if (st == AHTX_OK) {
+    display.print("Temp: ");
+    display.print(temp);
+    display.println(" C");
+    display.print("Humidity: ");
+    display.print(humidity);
+    display.println(" %");
+  } else {
+    display.println("AHTx Error");
+  }
+
+  /*
+  IMU使うとき用に...
   if (lsm6ds.checkStatus())
     {
         lsm6ds.getAccel(&accelData);
@@ -166,6 +193,7 @@ void loop()
         display.print(gyroData.zData);
         display.println(" ");
     }
+    */
 
   delay(70);
 }
