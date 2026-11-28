@@ -362,47 +362,192 @@ void setup()
 
 void loop()
 {
-  printInt(gps.satellites.value(), gps.satellites.isValid(), 5);
-  printFloat(gps.hdop.hdop(), gps.hdop.isValid(), 6, 1);
-  printFloat(gps.location.lat(), gps.location.isValid(), 11, 6);
-  printFloat(gps.location.lng(), gps.location.isValid(), 12, 6);
-  printInt(gps.location.age(), gps.location.isValid(), 5);
-  printDateTime(gps.date, gps.time);
-  printFloat(gps.altitude.meters(), gps.altitude.isValid(), 7, 2);
-  printFloat(gps.course.deg(), gps.course.isValid(), 7, 2);
-  printFloat(gps.speed.kmph(), gps.speed.isValid(), 6, 2);
-  printStr(gps.course.isValid() ? TinyGPSPlus::cardinal(gps.course.deg()) : "*** ", 6);
+    // =====================================
+    // 1. GPSデータ受信
+    // =====================================
 
-  unsigned long distanceKmToLondon =
-    (unsigned long)TinyGPSPlus::distanceBetween(
-      gps.location.lat(),
-      gps.location.lng(),
-      LONDON_LAT, 
-      LONDON_LON) / 1000;
-  printInt(distanceKmToLondon, gps.location.isValid(), 9);
+    while (gpsuart.available() > 0)
+    {
+        gps.encode(gpsuart.read());
+    }
 
-  double courseToLondon =
-    TinyGPSPlus::courseTo(
-      gps.location.lat(),
-      gps.location.lng(),
-      LONDON_LAT, 
-      LONDON_LON);
+    // =====================================
+    // 2. GSV衛星情報を更新
+    // =====================================
 
-  printFloat(courseToLondon, gps.location.isValid(), 7, 2);
+    updateGSV(gsvGN, satsGN, timeGN);
+    updateGSV(gsvGP, satsGP, timeGP);
+    updateGSV(gsvGL, satsGL, timeGL);
+    updateGSV(gsvGA, satsGA, timeGA);
+    updateGSV(gsvGB, satsGB, timeGB);
+    updateGSV(gsvBD, satsBD, timeBD);
+    updateGSV(gsvGQ, satsGQ, timeGQ);
+    updateGSV(gsvQZ, satsQZ, timeQZ);
 
-  const char *cardinalToLondon = TinyGPSPlus::cardinal(courseToLondon);
+    // =====================================
+    // 3. OLED表示更新
+    // =====================================
 
-  printStr(gps.location.isValid() ? cardinalToLondon : "*** ", 6);
+    static uint32_t lastDisplay = 0;
 
-  printInt(gps.charsProcessed(), true, 6);
-  printInt(gps.sentencesWithFix(), true, 10);
-  printInt(gps.failedChecksum(), true, 9);
-  Serial.println();
-  
-  smartDelay(1000);
+    if (millis() - lastDisplay < 250)
+        return;
 
-  if (millis() > 5000 && gps.charsProcessed() < 10)
-    Serial.println(F("No GPS data received: check wiring"));
+    lastDisplay = millis();
+
+    char line[64];
+
+    canvas.fillScreen(TFT_BLACK);
+
+    // -------------------------------------
+    // 緯度
+    // -------------------------------------
+
+    if (gps.location.isValid())
+    {
+        snprintf(
+            line,
+            sizeof(line),
+            "緯度:%.6f",
+            gps.location.lat()
+        );
+    }
+    else
+    {
+        snprintf(line, sizeof(line), "緯度:---");
+    }
+
+    mprint(0, 0, line);
+
+    // -------------------------------------
+    // 経度
+    // -------------------------------------
+
+    if (gps.location.isValid())
+    {
+        snprintf(
+            line,
+            sizeof(line),
+            "経度:%.6f",
+            gps.location.lng()
+        );
+    }
+    else
+    {
+        snprintf(line, sizeof(line), "経度:---");
+    }
+
+    mprint(0, 8, line);
+
+    // -------------------------------------
+    // 高度
+    // -------------------------------------
+
+    if (gps.altitude.isValid())
+    {
+        snprintf(
+            line,
+            sizeof(line),
+            "高度:%.2fm",
+            gps.altitude.meters()
+        );
+    }
+    else
+    {
+        snprintf(line, sizeof(line), "高度:---");
+    }
+
+    mprint(0, 16, line);
+
+    // -------------------------------------
+    // 速度
+    // -------------------------------------
+
+    if (gps.speed.isValid())
+    {
+        snprintf(
+            line,
+            sizeof(line),
+            "速度:%.2fkm/h",
+            gps.speed.kmph()
+        );
+    }
+    else
+    {
+        snprintf(line, sizeof(line), "速度:---");
+    }
+
+    mprint(0, 24, line);
+
+    // -------------------------------------
+    // 衛星数
+    // -------------------------------------
+
+    int usingSatellites = -1;
+    int viewingSatellites = getSatellitesInView();
+
+    if (gps.satellites.isValid())
+    {
+        usingSatellites = gps.satellites.value();
+    }
+
+    if (usingSatellites >= 0 && viewingSatellites >= 0)
+    {
+        snprintf(
+            line,
+            sizeof(line),
+            "衛星:U%02d/V%02d",
+            usingSatellites,
+            viewingSatellites
+        );
+    }
+    else if (usingSatellites >= 0)
+    {
+        snprintf(
+            line,
+            sizeof(line),
+            "衛星:U%02d/V--",
+            usingSatellites
+        );
+    }
+    else
+    {
+        snprintf(line, sizeof(line), "衛星:U--/V--");
+    }
+
+    mprint(0, 32, line);
+
+    // -------------------------------------
+    // 方位
+    // -------------------------------------
+
+    if (gps.course.isValid())
+    {
+        double course = gps.course.deg();
+
+        const char *direction =
+            TinyGPSPlus::cardinal(course);
+
+        snprintf(
+            line,
+            sizeof(line),
+            "方位:%.0fdeg %s",
+            course,
+            direction
+        );
+    }
+    else
+    {
+        snprintf(line, sizeof(line), "方位:---");
+    }
+
+    mprint(0, 40, line);
+
+    // =====================================
+    // 4. OLEDへ転送
+    // =====================================
+
+    canvas.pushSprite(0, 0);
 }
 /*
 美咲フォントテスト
@@ -513,14 +658,16 @@ void loop()
 
 static void smartDelay(unsigned long ms)
 {
-  unsigned long start = millis();
-  do 
-  {
-    while (ss.available())
-      gps.encode(ss.read());
-  } while (millis() - start < ms);
-}
+    unsigned long start = millis();
+    do
+    {
+      while (gpsuart.available() > 0)
+      {
+          gps.encode(gpsuart.read());
+      }
 
+    } while (millis() - start < ms);
+}
 static void printFloat(float val, bool valid, int len, int prec)
 {
   if (!valid)
