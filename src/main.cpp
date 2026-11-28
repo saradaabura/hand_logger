@@ -79,7 +79,7 @@ void setup()
 
   // LSM6DSV16Xの初期化
   Serial.println("LSM6DSV16Xを初期化中...");
-  if (!lsm6ds.begin())
+  if (!lsm6ds.begin(Wire, 0x6A))
     {
         Serial.println("Did not begin, check your wiring and/or I2C address!");
         while (1)
@@ -106,7 +106,7 @@ void setup()
     lsm6ds.enableGyroLP1Filter();
     lsm6ds.setGyroLP1Bandwidth(LSM6DSV16X_GY_ULTRA_LIGHT);
 
-  display.setCursor(0, 20);
+  display.setCursor(0, 0);
   display.println("ALL OK");
 }
 
@@ -116,8 +116,8 @@ void loop()
   bool button1 = !mcp.digitalRead(0); // ボタン1
   bool button2 = !mcp.digitalRead(1); // ボタン2
   bool button3 = !mcp.digitalRead(2); // ボタン3
-  display.fillRect(0, 40, 128, 24, TFT_BLACK);
-  display.setCursor(0, 40);
+  display.fillRect(0, 10, 128, 54, TFT_BLACK);
+  display.setCursor(0, 10);
   display.print("Button1: ");
   display.println(button1 ? "Pressed" : "Released");
   display.print("Button2: ");
