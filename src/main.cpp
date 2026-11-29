@@ -1,32 +1,20 @@
 #include <Arduino.h>
 #include <Wire.h>
-#include <SPI.h>
 #include <LovyanGFX.hpp>
 #include <misakiUTF16.h>
 #include <Adafruit_MCP23X17.h>
 #include <SparkFun_LSM6DSV16X.h>
-#include <PTSolns_AHTx.h>
-#include <SD.h>
 #include <pygps2.h>
-#include <NimBLEDevice.h>
-#include <new>
+#include "bluetooth.h"
+#include "SDCard.h"
 #include <math.h>
 #include <string>
-#include <utility>
-#include <freertos/FreeRTOS.h>
-#include <freertos/task.h>
-#include <freertos/queue.h>
 
 HardwareSerial gpsuart(1);
 
 static const int RXPin = D7;
 static const int TXPin = D6;
 static const uint32_t GPSBaud = 115200;
-
-#define SD_CS    4
-#define SD_SCK   7
-#define SD_MISO  8
-#define SD_MOSI  9
 
 class LGFX : public lgfx::LGFX_Device
 {
@@ -75,8 +63,6 @@ SparkFun_LSM6DSV16X lsm6ds;
 sfe_lsm_data_t accelData;
 sfe_lsm_data_t gyroData;
 
-PTSolns_AHTx aht;
-
 static String line;
 
 pygps2 gps(
@@ -89,42 +75,8 @@ pygps2 gps(
     "GGA"
 );
 
-#define BLE_SERVICE_UUID \
-"6E400001-B5A3-F393-E0A9-E50E24DCCA9E"
-
-#define BLE_RX_UUID \
-"6E400002-B5A3-F393-E0A9-E50E24DCCA9E"
-
-#define BLE_TX_UUID \
-"6E400003-B5A3-F393-E0A9-E50E24DCCA9E"
-
-NimBLEServer* bleServer = nullptr;
-
-NimBLECharacteristic* bleTX = nullptr;
-
-volatile bool bleSubscribed = false;
-
-bool bleHeaderSent = false;
-
-uint32_t lastBLESend = 0;
-
-class BLECallbacks : public NimBLECharacteristicCallbacks
-{
-    void onSubscribe(
-        NimBLECharacteristic* characteristic,
-        NimBLEConnInfo& connInfo,
-        uint16_t subValue
-    ) override
-    {
-        bleSubscribed = (subValue & 0x01) != 0;
-
-        Serial.println(
-            bleSubscribed
-                ? "BLE Notify Enabled"
-                : "BLE Notify Disabled"
-        );
-    }
-};
+static bool gpsValid = false;
+static String gpsFields;
 
 uint8_t mputc(uint8_t x, uint8_t y, uint16_t code)
 {
@@ -191,118 +143,6 @@ void mprint(uint8_t x, uint8_t y, const char* str)
     }
 }
 
-bool BLE_notifyText(const String& text)
-{
-    if (!bleTX || !bleSubscribed)
-        return false;
-
-    const uint8_t* data =
-        reinterpret_cast<const uint8_t*>(text.c_str());
-
-    size_t length = text.length();
-
-    size_t offset = 0;
-
-    while (offset < length)
-    {
-        size_t remaining = length - offset;
-
-        size_t chunkSize =
-            (remaining > 20) ? 20 : remaining;
-
-        bool result = bleTX->notify(
-            data + offset,
-            chunkSize
-        );
-
-        if (!result)
-        {
-            Serial.println("BLE Notify Failed");
-            return false;
-        }
-
-        offset += chunkSize;
-
-        delay(10);
-    }
-
-    return true;
-}
-
-void BLE_setup()
-{
-    Serial.println();
-    Serial.println("===== BLE INITIALIZATION =====");
-
-    NimBLEDevice::init("GPS-LOGGER");
-
-    NimBLEDevice::setMTU(185);
-
-    bleServer = NimBLEDevice::createServer();
-
-    NimBLEService* service =
-        bleServer->createService(BLE_SERVICE_UUID);
-
-    bleTX = service->createCharacteristic(
-        BLE_TX_UUID,
-        NIMBLE_PROPERTY::NOTIFY
-    );
-
-    bleTX->setCallbacks(new BLECallbacks());
-
-    service->createCharacteristic(
-        BLE_RX_UUID,
-        NIMBLE_PROPERTY::WRITE |
-        NIMBLE_PROPERTY::WRITE_NR
-    );
-
-    bool serverOK = bleServer->start();
-
-    Serial.printf(
-        "Server Start: %s\n",
-        serverOK ? "OK" : "FAILED"
-    );
-
-    NimBLEAdvertising* advertising =
-        NimBLEDevice::getAdvertising();
-
-    advertising->enableScanResponse(true);
-
-    bool uuidOK =
-        advertising->addServiceUUID(BLE_SERVICE_UUID);
-
-    bool nameOK =
-        advertising->setName("GPS-LOGGER");
-
-    Serial.printf(
-        "Service UUID: %s\n",
-        uuidOK ? "OK" : "FAILED"
-    );
-
-    Serial.printf(
-        "Device Name: %s\n",
-        nameOK ? "OK" : "FAILED"
-    );
-
-    bool advOK = advertising->start();
-
-    Serial.printf(
-        "Advertising: %s\n",
-        advOK ? "STARTED" : "FAILED"
-    );
-
-    Serial.printf(
-        "Advertising State: %s\n",
-        advertising->isAdvertising() ? "ACTIVE" : "INACTIVE"
-    );
-
-    Serial.println("==============================");
-}
-
-static const char CSV_HEADER[] =
-    "datetime,latitude,longitude,altitude,"
-    "speed_kmh,course,satellites\r\n";
-
 static String buildGpsFields()
 {
     String datetime =
@@ -336,84 +176,6 @@ static String buildGpsFields()
            speed + "," +
            course + "," +
            satellites;
-}
-
-static String buildCsvRow()
-{
-    return buildGpsFields() + "\r\n";
-}
-
-void BLE_sendGPS()
-{
-    if (bleServer == nullptr ||
-        bleServer->getConnectedCount() == 0 ||
-        !bleSubscribed)
-    {
-        bleHeaderSent = false;
-        return;
-    }
-
-    if (!gps.RMC)
-        return;
-
-    if (millis() - lastBLESend < 1000)
-        return;
-
-    lastBLESend = millis();
-
-    if (!bleHeaderSent)
-    {
-        String header = CSV_HEADER;
-
-        if (BLE_notifyText(header))
-        {
-            bleHeaderSent = true;
-            Serial.println("BLE CSV Header Sent");
-        }
-
-        return;
-    }
-
-    String csv = buildCsvRow();
-
-    if (BLE_notifyText(csv))
-    {
-        Serial.print("BLE TX: ");
-        Serial.print(csv);
-    }
-}
-
-void SD_about()
-{
-    Serial.printf("SDカード情報:");
-
-    uint8_t cardType = SD.cardType();
-
-    switch (cardType)
-    {
-        case CARD_MMC:
-            Serial.println("MMC");
-            break;
-
-        case CARD_SD:
-            Serial.println("SDSC");
-            break;
-
-        case CARD_SDHC:
-            Serial.println("SDHC");
-            break;
-
-        default:
-            Serial.println("UNKNOWN");
-            break;
-    }
-
-    uint64_t cardSize =
-        SD.cardSize() / (1024 * 1024);
-
-    Serial.print("Card Size: ");
-    Serial.print(cardSize);
-    Serial.println(" MB");
 }
 
 #define MCP_PIN_MODE_KEY  0   // GPA0
@@ -479,427 +241,6 @@ static void Input_poll()
     {
         keyLongDone = true;
         UI_onLongPress();
-    }
-}
-
-#define MCP_PIN_SD_LED  9   // GPB1 : SD記録中LED
-
-static const uint32_t SD_FREQ_HZ            = 400000;
-static const uint32_t LOG_ROW_INTERVAL_MS   = 1000;    // RAMバッファへ積む周期
-static const uint32_t LOG_FLUSH_INTERVAL_MS = 60000;   // SDへ保存する周期
-static const size_t   LOG_BUFFER_MAX        = 16384;   // SD異常時にRAMを使い切らないための上限
-
-static const uint32_t     SD_TASK_STACK    = 8192;
-static const UBaseType_t  SD_TASK_PRIORITY = 1;
-static const UBaseType_t  LOG_QUEUE_LEN    = 8;
-
-static const char LOG_HEADER[] =
-    "datetime,latitude,longitude,altitude,"
-    "speed_kmh,course,satellites,"
-    "temperature_c,humidity_pct\r\n";
-
-enum LogJobType : uint8_t
-{
-    LOG_JOB_START,   // 新しいログファイルを作る
-    LOG_JOB_WRITE,   // バッファを追記する
-    LOG_JOB_STOP     // バッファを追記して記録を終える
-};
-
-struct LogJob
-{
-    LogJobType type;
-    String*    data;   // WRITE/STOP時のみ。受け取ったSDタスクがdeleteする
-};
-
-static QueueHandle_t logQueue = nullptr;
-
-static volatile bool logSdError = false;
-
-static bool   sdReady = false;   // SDカードが使える状態か
-static String logPath;           // 記録中のファイル名
-static String pendingData;       // まだ書けていないデータ(失敗時の再試行用)
-
-static bool     logSession  = false;   // 記録セッション中か
-static String   logBuffer;             // 1分間分のバッファ
-static uint32_t lastLogRow  = 0;
-static uint32_t lastFlush   = 0;
-
-static bool SD_mount()
-{
-    SD.end();
-
-    return SD.begin(SD_CS, SPI, SD_FREQ_HZ);
-}
-
-static bool SDLog_prepareFile()
-{
-    if (!sdReady)
-    {
-        sdReady = SD_mount();
-
-        if (!sdReady)
-            return false;
-    }
-
-    if (logPath.length() > 0)
-        return true;
-
-    char path[24];
-    int  n = 1;
-
-    for (; n <= 9999; n++)
-    {
-        snprintf(path, sizeof(path), "/log_%04d.csv", n);
-
-        if (!SD.exists(path))
-            break;
-    }
-
-    if (n > 9999)
-        return false;
-
-    File f = SD.open(path, FILE_WRITE);
-
-    if (!f)
-    {
-        sdReady = false;
-        return false;
-    }
-
-    f.print(LOG_HEADER);
-    f.close();
-
-    logPath = path;
-
-    Serial.printf("ログファイル作成: %s\n", logPath.c_str());
-
-    return true;
-}
-
-static bool SDLog_writePending()
-{
-    if (!SDLog_prepareFile())
-    {
-        Serial.println("SD保存失敗: ファイルを準備できません");
-        return false;
-    }
-
-    size_t len = pendingData.length();
-
-    if (len == 0)
-        return true;
-
-    File f = SD.open(logPath, FILE_APPEND);
-
-    if (!f)
-    {
-        sdReady = false;
-        Serial.println("SD保存失敗: ファイルを開けません");
-        return false;
-    }
-
-    size_t written = f.write(
-        reinterpret_cast<const uint8_t*>(pendingData.c_str()),
-        len
-    );
-
-    f.close();
-
-    pendingData.remove(0, written);
-
-    if (written != len)
-    {
-        sdReady = false;
-        Serial.println("SD保存失敗: 書き込みが途中で止まりました");
-        return false;
-    }
-
-    Serial.printf(
-        "SD保存: %u bytes -> %s\n",
-        (unsigned)len,
-        logPath.c_str()
-    );
-
-    return true;
-}
-
-static void SDLog_task(void* arg)
-{
-    LogJob job;
-
-    for (;;)
-    {
-        if (xQueueReceive(logQueue, &job, portMAX_DELAY) != pdTRUE)
-            continue;
-
-        if (job.type == LOG_JOB_START)
-        {
-            logPath     = "";
-            pendingData = "";
-            logSdError  = !SDLog_prepareFile();
-
-            if (logSdError)
-                Serial.println("ログ記録開始失敗: SDカードを確認してください");
-
-            continue;
-        }
-
-        if (job.data)
-        {
-            if (pendingData.length() + job.data->length() <= LOG_BUFFER_MAX)
-                pendingData += *job.data;
-            else
-                Serial.println("SDバッファ上限: データを破棄しました");
-
-            delete job.data;
-        }
-
-        bool ok = SDLog_writePending();
-
-        if (job.type == LOG_JOB_STOP)
-        {
-            if (!ok)
-                Serial.println("停止時の保存に失敗: 残りのデータを破棄します");
-
-            pendingData = "";
-            logPath     = "";
-            logSdError  = false;
-        }
-        else
-        {
-            logSdError = !ok;
-        }
-    }
-}
-
-static void SDLog_begin()
-{
-    logQueue = xQueueCreate(LOG_QUEUE_LEN, sizeof(LogJob));
-
-    if (!logQueue)
-    {
-        Serial.println("ログ用キューの作成に失敗");
-        return;
-    }
-
-    BaseType_t ok = xTaskCreate(
-        SDLog_task,
-        "SDLog",
-        SD_TASK_STACK,
-        nullptr,
-        SD_TASK_PRIORITY,
-        nullptr
-    );
-
-    if (ok != pdPASS)
-    {
-        Serial.println("SDログタスクの起動に失敗");
-
-        vQueueDelete(logQueue);
-        logQueue = nullptr;
-    }
-}
-
-static const uint32_t AHT_INTERVAL_MS = 2000;
-
-static bool     ahtValid    = false;
-static uint32_t ahtLastRead = 0;
-static float    ahtTemp     = 0;
-static float    ahtHum      = 0;
-
-static void AHT_poll()
-{
-    if (millis() - ahtLastRead < AHT_INTERVAL_MS)
-        return;
-
-    ahtLastRead = millis();
-
-    float t, h;
-
-    AHTxStatus st = aht.readTemperatureHumidity(t, h, 120);
-
-    if (st == AHTX_OK)
-    {
-        ahtTemp  = t;
-        ahtHum   = h;
-        ahtValid = true;
-    }
-    else
-    {
-        ahtValid = false;
-        Serial.printf("AHT読み取り失敗: %d\n", (int)st);
-    }
-}
-
-static bool SDLog_send(const LogJob& job, uint32_t waitMs)
-{
-    if (!logQueue)
-        return false;
-
-    return xQueueSend(logQueue, &job, pdMS_TO_TICKS(waitMs)) == pdTRUE;
-}
-
-static void SDLog_start()
-{
-    logSession = true;
-    logSdError = false;
-
-    logBuffer = "";
-    logBuffer.reserve(8192);
-
-    lastLogRow = 0;
-    lastFlush  = millis();
-
-    ahtValid    = false;
-    ahtLastRead = millis() - AHT_INTERVAL_MS;
-
-    LogJob job = { LOG_JOB_START, nullptr };
-
-    if (SDLog_send(job, 1000))
-    {
-        Serial.println("ログ記録開始");
-    }
-    else
-    {
-        logSdError = true;
-        Serial.println("ログ記録開始失敗: SDタスクに指示を送れません");
-    }
-}
-
-static void SDLog_dispatch(LogJobType type)
-{
-    String* data = nullptr;
-
-    if (logBuffer.length() > 0)
-    {
-        data = new (std::nothrow) String(std::move(logBuffer));
-
-        if (!data)
-        {
-            Serial.println("メモリ不足: SDへの受け渡しに失敗");
-            lastFlush = millis();
-            return;
-        }
-
-        logBuffer = "";
-        logBuffer.reserve(8192);
-    }
-
-    LogJob job = { type, data };
-
-    uint32_t waitMs = (type == LOG_JOB_STOP) ? 2000 : 0;
-
-    if (!SDLog_send(job, waitMs))
-    {
-        if (data)
-        {
-            if (type == LOG_JOB_WRITE)
-            {
-                logBuffer = std::move(*data);
-            }
-            else
-            {
-                Serial.println("停止時の保存に失敗: データを破棄します");
-            }
-
-            delete data;
-        }
-    }
-
-    lastFlush = millis();
-}
-
-static void SDLog_stop()
-{
-    Serial.println("ログ記録停止: 残りのデータを保存します");
-
-    SDLog_dispatch(LOG_JOB_STOP);
-
-    logSession = false;
-}
-
-static void SDLog_collect()
-{
-    if (millis() - lastLogRow < LOG_ROW_INTERVAL_MS)
-        return;
-
-    if (!gps.RMC)
-        return;
-
-    lastLogRow = millis();
-
-    String row = buildGpsFields();
-
-    row += ',';
-
-    if (ahtValid)
-        row += String(ahtTemp, 2);
-
-    row += ',';
-
-    if (ahtValid)
-        row += String(ahtHum, 2);
-
-    row += "\r\n";
-
-    if (logBuffer.length() + row.length() <= LOG_BUFFER_MAX)
-        logBuffer += row;
-}
-
-void SDLog_update()
-{
-    if (recSwitchOn && !logSession)
-        SDLog_start();
-    else if (!recSwitchOn && logSession)
-        SDLog_stop();
-
-    if (logSession)
-    {
-        AHT_poll();
-
-        SDLog_collect();
-
-        if (millis() - lastFlush >= LOG_FLUSH_INTERVAL_MS)
-            SDLog_dispatch(LOG_JOB_WRITE);
-    }
-
-    static bool ledOn = false;
-
-    bool wantLed = logSession && !logSdError;
-
-    if (wantLed != ledOn)
-    {
-        ledOn = wantLed;
-        mcp.digitalWrite(MCP_PIN_SD_LED, ledOn ? HIGH : LOW);
-    }
-}
-
-void SDLog_drawStatus()
-{
-    const uint8_t y = 56;
-
-    if (!logSession)
-    {
-        mprint(0, y, "記録:OFF");
-    }
-    else if (logSdError)
-    {
-        mprint(0, y, "記録:SDエラー");
-    }
-    else
-    {
-        uint32_t elapsed = millis() - lastFlush;
-
-        uint32_t remain =
-            (elapsed >= LOG_FLUSH_INTERVAL_MS)
-                ? 0
-                : (LOG_FLUSH_INTERVAL_MS - elapsed + 999) / 1000;
-
-        char buf[40];
-
-        snprintf(buf, sizeof(buf), "記録中:保存まで%us", (unsigned)remain);
-
-        mprint(0, y, buf);
     }
 }
 
@@ -1694,44 +1035,11 @@ void setup()
         LSM6DSV16X_GY_ULTRA_LIGHT
     );
 
-    Serial.println("AHT21Bを初期化中...");
-
-    if (!aht.begin())
+    if (!SDCard_begin(mcp))
     {
-        Serial.println("初期化失敗");
-
         while (1)
-        {
             delay(100);
-        }
     }
-
-    Serial.println("SDカードを初期化中...");
-
-    pinMode(SD_CS, OUTPUT);
-
-    digitalWrite(SD_CS, HIGH);
-
-    SPI.begin(
-        SD_SCK,
-        SD_MISO,
-        SD_MOSI,
-        SD_CS
-    );
-
-    sdReady = SD.begin(SD_CS, SPI, SD_FREQ_HZ);
-
-    if (!sdReady)
-    {
-        Serial.println("SDカード初期化失敗");
-        Serial.println("BLEは続行します");
-    }
-    else
-    {
-        SD_about();
-    }
-
-    SDLog_begin();
 
     Serial.println("GPS UARTを初期化中...");
 
@@ -1744,19 +1052,13 @@ void setup()
         TXPin
     );
 
-    BLE_setup();
+    Bluetooth_begin();
 
     canvas.fillScreen(TFT_BLACK);
-
     canvas.setCursor(0, 0);
-
     canvas.println("ALL OK");
-
     canvas.pushSprite(0, 0);
-
-    Serial.println("========================");
-    Serial.println("SYSTEM READY");
-    Serial.println("========================");
+    Serial.println("System Ready");
 }
 
 void loop()
@@ -1778,6 +1080,10 @@ void loop()
             {
                 if (gps.analyze_sentence(line))
                 {
+                    gpsValid = static_cast<bool>(gps.RMC);
+                    if (gpsValid)
+                        gpsFields = buildGpsFields();
+
                     if (line.length() >= 6)
                     {
                         String sentenceType = line.substring(3, 6);
@@ -1803,11 +1109,11 @@ void loop()
         gpsReceiving ? HIGH : LOW
     );
 
-    BLE_sendGPS();
+    Bluetooth_update(gpsValid, gpsFields);
 
     Input_poll();
 
-    SDLog_update();
+    SDCard_update(recSwitchOn, gpsValid, gpsFields);
 
     static uint32_t lastDisplay = 0;
 
@@ -1820,7 +1126,7 @@ void loop()
 
     UI_drawScreen();
 
-    SDLog_drawStatus();
+    mprint(0, 56, SDCard_statusText().c_str());
     UI_drawPageIndicator();
 
     canvas.pushSprite(0, 0);
