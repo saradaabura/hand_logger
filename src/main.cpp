@@ -320,7 +320,7 @@ void loop()
         std::string str =
             std::to_string(gps.GSV.num_satellites);
 
-        mprint(48, 32, str.c_str());
+        mprint(40, 32, str.c_str());
 
         // 時刻
         if (gps.RMC.datetime_valid) {
