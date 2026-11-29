@@ -360,6 +360,51 @@ void BLE_setup()
 }
 
 // =====================================================
+// CSV生成(BLE送信・SDログ共通)
+// =====================================================
+
+static const char CSV_HEADER[] =
+    "datetime,latitude,longitude,altitude,"
+    "speed_kmh,course,satellites\r\n";
+
+static String buildCsvRow()
+{
+    String datetime =
+        gps.RMC.local_datetime;
+
+    String latitude =
+        gps.RMC.latitude;
+
+    String longitude =
+        gps.RMC.longitude;
+
+    // GGA高度
+    String altitude = gps.GGA
+        ? String(gps.GGA.altitude)
+        : "";
+
+    // ノット → km/h
+    float kmh =
+        gps.RMC.speed_over_ground.toFloat() * 1.852;
+
+    String speed = String(kmh, 2);
+
+    String course =
+        gps.RMC.course_over_ground;
+
+    String satellites =
+        String(gps.GSV.num_satellites);
+
+    return datetime + "," +
+           latitude + "," +
+           longitude + "," +
+           altitude + "," +
+           speed + "," +
+           course + "," +
+           satellites + "\r\n";
+}
+
+// =====================================================
 // BLE GPS送信
 // =====================================================
 
@@ -390,9 +435,7 @@ void BLE_sendGPS()
 
     if (!bleHeaderSent)
     {
-        String header =
-            "datetime,latitude,longitude,altitude,"
-            "speed_kmh,course,satellites\r\n";
+        String header = CSV_HEADER;
 
         if (BLE_notifyText(header))
         {
@@ -404,47 +447,10 @@ void BLE_sendGPS()
     }
 
     // ---------------------------------------------
-    // GPSデータ取得
+    // CSV生成(SDログと共通の関数)
     // ---------------------------------------------
 
-    String datetime =
-        gps.RMC.local_datetime;
-
-    String latitude =
-        gps.RMC.latitude;
-
-    String longitude =
-        gps.RMC.longitude;
-
-    // GGA高度
-    String altitude = gps.GGA
-        ? String(gps.GGA.altitude)
-        : "";
-
-    // ノット → km/h
-    float kmh =
-        gps.RMC.speed_over_ground.toFloat() * 1.852;
-
-    String speed = String(kmh, 2);
-
-    String course =
-        gps.RMC.course_over_ground;
-
-    String satellites =
-        String(gps.GSV.num_satellites);
-
-    // ---------------------------------------------
-    // CSV生成
-    // ---------------------------------------------
-
-    String csv =
-        datetime + "," +
-        latitude + "," +
-        longitude + "," +
-        altitude + "," +
-        speed + "," +
-        course + "," +
-        satellites + "\r\n";
+    String csv = buildCsvRow();
 
     // ---------------------------------------------
     // BLE Notify送信
@@ -492,6 +498,304 @@ void SD_about()
     Serial.print("Card Size: ");
     Serial.print(cardSize);
     Serial.println(" MB");
+}
+
+// =====================================================
+// SDカードログ記録
+// -----------------------------------------------------
+//  ・MCP23017 GPA3 のスライドスイッチが HIGH の間だけ記録
+//  ・GPSデータを1秒ごとにRAMへ貯め、1分ごとにSDへ保存
+//  ・スイッチがOFFになったら、1分経過を待たず残りを即保存
+//  ・記録中は MCP23017 GPB1(9) のLEDを点灯
+//  ・記録を開始するたびに /log_0001.csv, /log_0002.csv ... を新規作成
+// =====================================================
+
+#define MCP_PIN_REC_SW  3   // GPA3 : 記録スイッチ (HIGH = 記録)
+#define MCP_PIN_SD_LED  9   // GPB1 : SD記録中LED
+
+static const uint32_t SD_FREQ_HZ            = 400000;
+static const uint32_t LOG_ROW_INTERVAL_MS   = 1000;    // RAMバッファへ積む周期
+static const uint32_t LOG_FLUSH_INTERVAL_MS = 60000;   // SDへ保存する周期
+static const size_t   LOG_BUFFER_MAX        = 16384;   // SD異常時にRAMを使い切らないための上限
+
+static bool     sdReady     = false;   // SDカードが使える状態か
+static bool     recSwitchOn = false;   // スイッチ状態(チャタリング除去後)
+static bool     logSession  = false;   // 記録セッション中か
+static bool     logError    = false;   // 直近の保存に失敗しているか
+static String   logPath;               // 記録中のファイル名
+static String   logBuffer;             // 1分間分のバッファ
+static uint32_t lastLogRow  = 0;
+static uint32_t lastFlush   = 0;
+
+// -----------------------------------------------------
+// SDマウント(再マウント兼用)
+// -----------------------------------------------------
+
+static bool SD_mount()
+{
+    SD.end();
+
+    return SD.begin(SD_CS, SPI, SD_FREQ_HZ);
+}
+
+// -----------------------------------------------------
+// 記録スイッチ読み取り
+// 20ms周期で読み、2回連続で同じ値なら確定(チャタリング除去)
+// -----------------------------------------------------
+
+static void SDLog_readSwitch()
+{
+    static uint32_t lastPoll = 0;
+    static bool     prev     = false;
+
+    if (millis() - lastPoll < 20)
+        return;
+
+    lastPoll = millis();
+
+    bool now = (mcp.digitalRead(MCP_PIN_REC_SW) == HIGH);
+
+    if (now == prev)
+        recSwitchOn = now;
+
+    prev = now;
+}
+
+// -----------------------------------------------------
+// ログファイル準備(未マウントならマウント、未作成なら新規作成)
+// -----------------------------------------------------
+
+static bool SDLog_prepareFile()
+{
+    if (!sdReady)
+    {
+        sdReady = SD_mount();
+
+        if (!sdReady)
+            return false;
+    }
+
+    // 既にこのセッションのファイルがある
+    if (logPath.length() > 0)
+        return true;
+
+    char path[24];
+    int  n = 1;
+
+    for (; n <= 9999; n++)
+    {
+        snprintf(path, sizeof(path), "/log_%04d.csv", n);
+
+        if (!SD.exists(path))
+            break;
+    }
+
+    if (n > 9999)
+        return false;
+
+    File f = SD.open(path, FILE_WRITE);
+
+    if (!f)
+    {
+        sdReady = false;
+        return false;
+    }
+
+    f.print(CSV_HEADER);
+    f.close();
+
+    logPath = path;
+
+    return true;
+}
+
+// -----------------------------------------------------
+// バッファ → SD保存
+// 失敗した場合はバッファを残し、次の保存周期で再試行する
+// -----------------------------------------------------
+
+static bool SDLog_flush()
+{
+    lastFlush = millis();
+
+    if (!SDLog_prepareFile())
+    {
+        logError = true;
+        Serial.println("SD保存失敗: ファイルを準備できません");
+        return false;
+    }
+
+    size_t len = logBuffer.length();
+
+    if (len > 0)
+    {
+        File f = SD.open(logPath, FILE_APPEND);
+
+        if (!f)
+        {
+            sdReady  = false;
+            logError = true;
+            Serial.println("SD保存失敗: ファイルを開けません");
+            return false;
+        }
+
+        size_t written = f.write(
+            reinterpret_cast<const uint8_t*>(logBuffer.c_str()),
+            len
+        );
+
+        f.close();
+
+        // 書けた分だけバッファから除く
+        logBuffer.remove(0, written);
+
+        if (written != len)
+        {
+            sdReady  = false;
+            logError = true;
+            Serial.println("SD保存失敗: 書き込みが途中で止まりました");
+            return false;
+        }
+
+        Serial.printf(
+            "SD保存: %u bytes -> %s\n",
+            (unsigned)len,
+            logPath.c_str()
+        );
+    }
+
+    logError = false;
+
+    return true;
+}
+
+// -----------------------------------------------------
+// 記録開始(スイッチ OFF → ON)
+// -----------------------------------------------------
+
+static void SDLog_start()
+{
+    logSession = true;
+    logError   = false;
+    logPath    = "";
+    logBuffer  = "";
+    logBuffer.reserve(8192);
+
+    lastLogRow = 0;
+    lastFlush  = millis();
+
+    if (SDLog_prepareFile())
+    {
+        Serial.printf("ログ記録開始: %s\n", logPath.c_str());
+    }
+    else
+    {
+        logError = true;
+        Serial.println("ログ記録開始失敗: SDカードを確認してください");
+    }
+}
+
+// -----------------------------------------------------
+// 記録停止(スイッチ ON → OFF)
+// 1分経過を待たず、残りを即保存
+// -----------------------------------------------------
+
+static void SDLog_stop()
+{
+    Serial.println("ログ記録停止: 残りのデータを保存します");
+
+    SDLog_flush();
+
+    logSession = false;
+    logError   = false;
+    logBuffer  = "";
+    logPath    = "";
+}
+
+// -----------------------------------------------------
+// 1秒ごとにGPSデータをバッファへ追加
+// -----------------------------------------------------
+
+static void SDLog_collect()
+{
+    if (millis() - lastLogRow < LOG_ROW_INTERVAL_MS)
+        return;
+
+    if (!gps.RMC)
+        return;
+
+    lastLogRow = millis();
+
+    String row = buildCsvRow();
+
+    if (logBuffer.length() + row.length() <= LOG_BUFFER_MAX)
+        logBuffer += row;
+}
+
+// -----------------------------------------------------
+// ログ記録の更新(loopから毎回呼ぶ)
+// -----------------------------------------------------
+
+void SDLog_update()
+{
+    SDLog_readSwitch();
+
+    if (recSwitchOn && !logSession)
+        SDLog_start();
+    else if (!recSwitchOn && logSession)
+        SDLog_stop();
+
+    if (logSession)
+    {
+        SDLog_collect();
+
+        if (millis() - lastFlush >= LOG_FLUSH_INTERVAL_MS)
+            SDLog_flush();
+    }
+
+    // SD記録中LED(変化したときだけI2Cへ書き込む)
+    static bool ledOn = false;
+
+    bool wantLed = logSession && !logError;
+
+    if (wantLed != ledOn)
+    {
+        ledOn = wantLed;
+        mcp.digitalWrite(MCP_PIN_SD_LED, ledOn ? HIGH : LOW);
+    }
+}
+
+// -----------------------------------------------------
+// OLED最下段に記録ステータスを表示
+// -----------------------------------------------------
+
+void SDLog_drawStatus()
+{
+    const uint8_t y = 56;
+
+    if (!logSession)
+    {
+        mprint(0, y, "記録:OFF");
+    }
+    else if (logError)
+    {
+        mprint(0, y, "記録:SDエラー");
+    }
+    else
+    {
+        uint32_t elapsed = millis() - lastFlush;
+
+        uint32_t remain =
+            (elapsed >= LOG_FLUSH_INTERVAL_MS)
+                ? 0
+                : (LOG_FLUSH_INTERVAL_MS - elapsed + 999) / 1000;
+
+        char buf[40];
+
+        snprintf(buf, sizeof(buf), "記録中:保存まで%us", (unsigned)remain);
+
+        mprint(0, y, buf);
+    }
 }
 
 // =====================================================
@@ -569,7 +873,8 @@ void setup()
     mcp.pinMode(0, INPUT_PULLUP);
     mcp.pinMode(1, INPUT_PULLUP);
     mcp.pinMode(2, INPUT_PULLUP);
-    mcp.pinMode(3, INPUT);
+    // 記録スイッチ(GPA3): プルアップなし
+    mcp.pinMode(MCP_PIN_REC_SW, INPUT);
 
     // LED出力
     mcp.pinMode(8, OUTPUT);
@@ -670,7 +975,9 @@ void setup()
         SD_CS
     );
 
-    if (!SD.begin(SD_CS, SPI, 400000))
+    sdReady = SD.begin(SD_CS, SPI, SD_FREQ_HZ);
+
+    if (!sdReady)
     {
         Serial.println("SDカード初期化失敗");
         Serial.println("BLEは続行します");
@@ -685,6 +992,9 @@ void setup()
     // ---------------------------------------------
 
     Serial.println("GPS UARTを初期化中...");
+
+    // SD書き込み中もGPSデータを取りこぼさないよう受信バッファを拡大
+    gpsuart.setRxBufferSize(4096);
 
     gpsuart.begin(
         GPSBaud,
@@ -764,6 +1074,12 @@ void loop()
     BLE_sendGPS();
 
     // ---------------------------------------------
+    // SDログ記録(スイッチ監視・バッファ・保存)
+    // ---------------------------------------------
+
+    SDLog_update();
+
+    // ---------------------------------------------
     // OLED更新周期
     // ---------------------------------------------
 
@@ -782,70 +1098,85 @@ void loop()
 
     if (gps.RMC)
     {
+        if (gps.GSA)
+        {
+            mprint(0, 0, "ステータス:");
+            if (gps.GSA.fix_status == "3"){
+                mprint(48, 0, "3D捕捉中");
+            } else if(gps.GSA.fix_status == "2"){
+                mprint(48, 0, "2D捕捉中");
+            } else if(gps.GSA.fix_select == "1"){
+                mprint(48, 0, "No Fix");
+            }
+            
+        };
         // 緯度
-        mprint(0, 0, "イド:");
+        mprint(0, 8, "イド:");
 
         mprint(
             24,
-            0,
+            8,
             gps.RMC.latitude.substring(0, 13).c_str()
         );
 
         // 経度
-        mprint(0, 8, "ケイド:");
+        mprint(0, 16, "ケイド:");
 
         mprint(
             32,
-            8,
+            16,
             gps.RMC.longitude.substring(0, 12).c_str()
         );
 
         // 速度
-        mprint(0, 16, "ソクド(km/h):");
+        mprint(0, 24, "ソクド(km/h):");
 
         float kmh =
             gps.RMC.speed_over_ground.toFloat() * 1.852;
 
         String str_kmh = String(kmh, 1);
 
-        mprint(56, 16, str_kmh.c_str());
+        mprint(56, 24, str_kmh.c_str());
 
         // 方位
-        mprint(0, 24, "ホウイ:");
+        mprint(0, 32, "ホウイ:");
 
         mprint(
             32,
-            24,
+            32,
             gps.RMC.course_over_ground.c_str()
         );
 
         // 衛星数
-        mprint(0, 32, "エイセイ:");
+        mprint(0, 40, "エイセイ:");
 
         std::string str =
             std::to_string(gps.GSV.num_satellites);
 
-        mprint(40, 32, str.c_str());
+        mprint(40, 40, str.c_str());
 
         // 時刻
         if (gps.RMC.datetime_valid)
         {
-            mprint(0, 40, "ジコク:");
+            mprint(0, 48, "ジコク:");
 
             mprint(
                 32,
-                40,
+                48,
                 gps.RMC.local_datetime.c_str()
             );
         }
     }
     else{
-        mprint(0, 0, "エイセイをさがしています。");
-        std::string str =
-            std::to_string(gps.GSV.num_satellites);
-        mprint(0, 8, "現在のエイセイ数:");
-        mprint(72, 8, str.c_str());
+        mprint(0, 0, "受信機が接続されていません");
+        mprint(0, 8, "接続してください。");
     }
+
+    // ---------------------------------------------
+    // SD記録ステータス(OLED最下段)
+    // ---------------------------------------------
+
+    SDLog_drawStatus();
 
     // ---------------------------------------------
     // OLED転送
