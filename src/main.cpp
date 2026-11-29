@@ -265,6 +265,8 @@ void setup()
 void loop()
 {
     // GPSデータ受信・解析
+    bool gpsReceiving = false;
+
     while (gpsuart.available()) {
         char c = (char)gpsuart.read();
 
@@ -273,6 +275,7 @@ void loop()
 
             if (line.length() > 0) {
                 gps.analyze_sentence(line);
+                gpsReceiving = true;
             }
 
             line = "";
@@ -281,7 +284,7 @@ void loop()
             line += c;
         }
     }
-
+    mcp.digitalWrite(8, gpsReceiving ? 1 : 0);
     // OLED更新周期：250ms
     static uint32_t lastDisplay = 0;
 
@@ -293,7 +296,6 @@ void loop()
 
     // 画面をクリア
     canvas.fillScreen(TFT_BLACK);
-    mcp.digitalWrite(8, 1);
 
     if (gps.RMC) {
 
@@ -338,5 +340,4 @@ void loop()
 
     // OLEDへ転送
     canvas.pushSprite(0, 0);
-    mcp.digitalWrite(8, 0);
 }
