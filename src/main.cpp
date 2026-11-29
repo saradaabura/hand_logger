@@ -283,24 +283,26 @@ void loop()
 
     if (millis() - last_print >= 1000) {
         last_print = millis();
-        if (gps.RMC) {                                     // Python の `if gnss.RMC:` 相当
-            Serial.print("Lat: ");
-            
-            Serial.print(gps.RMC.latitude);                // 度 (String)。例 "35.71872427966666666666666667"
-            Serial.print(" Lon: ");
-            Serial.print(gps.RMC.longitude);
-            Serial.print(" Speed: ");
-            Serial.print(gps.RMC.speed_over_ground);      // ノット (String)
-            Serial.print(" Course: "); 
-            Serial.print(gps.RMC.course_over_ground);
-            Serial.print(" Satellites: ");
-            Serial.print(gps.GSV.num_satellites);
+        if (gps.RMC) {
+            mprint(0, 0, "イド:");
+            mprint(24, 0, gps.RMC.latitude.c_str());      
+            mprint(0, 8, "ケイド:");
+            mprint(32, 8, gps.RMC.longitude.c_str());
+            mprint(0, 16, "ソクド(km/h):");
+            int kmh = gps.RMC.speed_over_ground.toFloat() * 1.852;
+            String str_kmh = String(kmh);
+            mprint(80, 16, str_kmh.c_str());
+            mprint(0, 24, "方向");
+            mprint(16, 24, gps.RMC.course_over_ground.c_str());
+            mprint(0, 32, "衛星捕捉数");
+            std::string str = std::to_string(gps.GSV.num_satellites);
+            const char* c_str = str.c_str();
+            mprint(40, 32, c_str);
             
             if (gps.RMC.datetime_valid) {
-                Serial.print("  local: ");
-                Serial.print(gps.RMC.local_datetime);
+                mprint(0, 40, "時間:");
+                mprint(24, 0, gps.RMC.local_datetime.c_str());
             }
-            Serial.println();
         }
     }
 }
