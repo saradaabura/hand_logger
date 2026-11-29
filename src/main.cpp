@@ -262,47 +262,74 @@ void loop()
     // GPSデータ受信・解析
     while (gpsuart.available()) {
         char c = (char)gpsuart.read();
+
         if (c == '\n') {
-            line.trim();                                   // readline().strip() 相当
-            if (line.length() > 0) gps.analyze_sentence(line);
+            line.trim();
+
+            if (line.length() > 0) {
+                gps.analyze_sentence(line);
+            }
+
             line = "";
-        } else if (c != '\r' && line.length() < 200) {
+        }
+        else if (c != '\r' && line.length() < 200) {
             line += c;
         }
     }
 
-
+    // OLED更新周期：250ms
     static uint32_t lastDisplay = 0;
-    if (millis() - lastDisplay < 250)
-        return;
-    lastDisplay = millis();
-    char line[64];
-    canvas.fillScreen(TFT_BLACK);
-    mprint(0, 24, line);
 
-    if (millis() - last_print >= 1000) {
-        last_print = millis();
-        if (gps.RMC) {
-            mprint(0, 0, "イド:");
-            mprint(24, 0, gps.RMC.latitude.substring(0, 13).c_str());      
-            mprint(0, 8, "ケイド:");
-            mprint(32, 8, gps.RMC.longitude.substring(0, 12).c_str());
-            mprint(0, 16, "ソクド(km/h):");
-            int kmh = gps.RMC.speed_over_ground.toFloat() * 1.852;
-            String str_kmh = String(kmh);
-            mprint(80, 16, str_kmh.c_str());
-            mprint(0, 24, "方向");
-            mprint(16, 24, gps.RMC.course_over_ground.c_str());
-            mprint(0, 32, "衛星捕捉数");
-            std::string str = std::to_string(gps.GSV.num_satellites);
-            const char* c_str = str.c_str();
-            mprint(40, 32, c_str);
-            
-            if (gps.RMC.datetime_valid) {
-                mprint(0, 40, "時間:");
-                mprint(24, 0, gps.RMC.local_datetime.c_str());
-            }
+    if (millis() - lastDisplay < 250) {
+        return;
+    }
+
+    lastDisplay = millis();
+
+    // 画面をクリア
+    canvas.fillScreen(TFT_BLACK);
+
+    if (gps.RMC) {
+
+        // 緯度
+        mprint(0, 0, "イド:");
+        mprint(24, 0,
+            gps.RMC.latitude.substring(0, 13).c_str());
+
+        // 経度
+        mprint(0, 8, "ケイド:");
+        mprint(32, 8,
+            gps.RMC.longitude.substring(0, 12).c_str());
+
+        // 速度
+        mprint(0, 16, "ソクド(km/h):");
+
+        int kmh = gps.RMC.speed_over_ground.toFloat() * 1.852;
+
+        String str_kmh = String(kmh);
+        mprint(80, 16, str_kmh.c_str());
+
+        // 方位
+        mprint(0, 24, "ホウイ:");
+        mprint(32, 24,
+            gps.RMC.course_over_ground.c_str());
+
+        // 衛星捕捉数
+        mprint(0, 32, "エイセイ:");
+
+        std::string str =
+            std::to_string(gps.GSV.num_satellites);
+
+        mprint(48, 32, str.c_str());
+
+        // 時刻
+        if (gps.RMC.datetime_valid) {
+            mprint(0, 40, "ジコク:");
+            mprint(32, 40,
+                gps.RMC.local_datetime.c_str());
         }
     }
+
+    // OLEDへ転送
     canvas.pushSprite(0, 0);
 }
