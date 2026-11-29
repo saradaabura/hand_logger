@@ -9,6 +9,7 @@
 #include <SD.h>
 #include <TinyGPSPlus.h>
 #include <pygps2.h>
+#include <NimBLEDevice.h>
 
 // UART設定
 HardwareSerial gpsuart(1);
@@ -75,6 +76,21 @@ static void on_update() { ++epochs; }
 
 pygps2 gps(true, true, true, true, true, true, "GGA", on_update);
 
+// BLE UUID（Nordic UART Service互換）
+#define BLE_SERVICE_UUID \
+"6E400001-B5A3-F393-E0A9-E50E24DCCA9E"
+
+#define BLE_RX_UUID \
+"6E400002-B5A3-F393-E0A9-E50E24DCCA9E"
+
+#define BLE_TX_UUID \
+"6E400003-B5A3-F393-E0A9-E50E"
+
+NimBLEServer* bleServer = nullptr;
+NimBLECharacteristic* bleTX = nullptr;
+
+bool bleHeaderSent = false;
+uint32_t lastBLESend = 0;
 
 
 uint8_t mputc(uint8_t x, uint8_t y, uint16_t code)
@@ -126,6 +142,117 @@ void mprint(uint8_t x, uint8_t y, const char* str) {
     if (!*str)
       break; // 文末に達した
   }
+}
+
+void BLE_setup()
+{
+    Serial.println("BLE初期化中...");
+
+    NimBLEDevice::init("GPS-LOGGER");
+
+    // 通知データを送信しやすいようMTUを設定
+    NimBLEDevice::setMTU(185);
+
+    bleServer = NimBLEDevice::createServer();
+
+    NimBLEService* service =
+        bleServer->createService(BLE_SERVICE_UUID);
+
+    // ESP32 → スマートフォン
+    bleTX = service->createCharacteristic(
+        BLE_TX_UUID,
+        NIMBLE_PROPERTY::NOTIFY
+    );
+
+    // スマートフォン → ESP32
+    service->createCharacteristic(
+        BLE_RX_UUID,
+        NIMBLE_PROPERTY::WRITE |
+        NIMBLE_PROPERTY::WRITE_NR
+    );
+
+    service->start();
+
+    NimBLEAdvertising* advertising =
+        NimBLEDevice::getAdvertising();
+
+    advertising->addServiceUUID(BLE_SERVICE_UUID);
+    advertising->start();
+
+    Serial.println("BLE Advertising Started!");
+    Serial.println("Device Name: GPS-LOGGER");
+}
+
+void BLE_sendGPS()
+{
+    // スマートフォンが接続されていない場合
+    if (bleServer->getConnectedCount() == 0) {
+        bleHeaderSent = false;
+        return;
+    }
+
+    // GPS情報がない場合
+    if (!gps.RMC) {
+        return;
+    }
+
+    // 1秒周期
+    if (millis() - lastBLESend < 1000) {
+        return;
+    }
+
+    lastBLESend = millis();
+
+    // CSVヘッダーを最初に1回送信
+    if (!bleHeaderSent) {
+        bleTX->setValue(
+            "datetime,latitude,longitude,altitude,"
+            "speed_kmh,course,satellites\r\n"
+        );
+
+        bleTX->notify();
+
+        bleHeaderSent = true;
+    }
+
+    // GPSデータ取得
+    String datetime = gps.RMC.local_datetime;
+
+    String latitude = gps.RMC.latitude;
+    String longitude = gps.RMC.longitude;
+
+    // GGAから高度を取得
+    String altitude = gps.GGA
+        ? String(gps.GGA.altitude)
+        : "";
+
+    // ノット → km/h
+    float kmh =
+        gps.RMC.speed_over_ground.toFloat() * 1.852;
+
+    String speed = String(kmh, 2);
+
+    String course = gps.RMC.course_over_ground;
+
+    String satellites =
+        String(gps.GSV.num_satellites);
+
+    // CSV生成
+    String csv =
+        datetime + "," +
+        latitude + "," +
+        longitude + "," +
+        altitude + "," +
+        speed + "," +
+        course + "," +
+        satellites + "\r\n";
+
+    // BLE Notify送信
+    bleTX->setValue(csv.c_str());
+    bleTX->notify();
+
+    Serial.print("BLE TX: ");
+    Serial.print(csv);
 }
 
 void SD_about()
@@ -255,7 +382,7 @@ void setup()
     // GPS UART初期化
     Serial.println("GPS UARTを初期化中...");
     gpsuart.begin(GPSBaud, SERIAL_8N1, RXPin, TXPin);
-
+    BLE_setup();
 
   canvas.setCursor(0, 0);
   canvas.println("ALL OK");
@@ -265,8 +392,6 @@ void setup()
 void loop()
 {
     // GPSデータ受信・解析
-    bool gpsReceiving = false;
-
     while (gpsuart.available()) {
         char c = (char)gpsuart.read();
 
@@ -275,7 +400,6 @@ void loop()
 
             if (line.length() > 0) {
                 gps.analyze_sentence(line);
-                gpsReceiving = true;
             }
 
             line = "";
@@ -284,8 +408,11 @@ void loop()
             line += c;
         }
     }
-    mcp.digitalWrite(8, gpsReceiving ? 1 : 0);
-    // OLED更新周期：250ms
+
+    // BLE GPS送信
+    BLE_sendGPS();
+
+    // OLED更新周期
     static uint32_t lastDisplay = 0;
 
     if (millis() - lastDisplay < 250) {
