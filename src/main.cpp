@@ -10,6 +10,11 @@
 #include <TinyGPSPlus.h>
 #include <pygps2.h>
 #include <NimBLEDevice.h>
+#include <new>
+#include <utility>
+#include <freertos/FreeRTOS.h>
+#include <freertos/task.h>
+#include <freertos/queue.h>
 
 // =====================================================
 // UART設定
@@ -367,7 +372,8 @@ static const char CSV_HEADER[] =
     "datetime,latitude,longitude,altitude,"
     "speed_kmh,course,satellites\r\n";
 
-static String buildCsvRow()
+// GPS部分のCSVフィールド(行末の改行なし)
+static String buildGpsFields()
 {
     String datetime =
         gps.RMC.local_datetime;
@@ -401,7 +407,13 @@ static String buildCsvRow()
            altitude + "," +
            speed + "," +
            course + "," +
-           satellites + "\r\n";
+           satellites;
+}
+
+// BLE用: GPSフィールド + 改行
+static String buildCsvRow()
+{
+    return buildGpsFields() + "\r\n";
 }
 
 // =====================================================
@@ -501,10 +513,17 @@ void SD_about()
 }
 
 // =====================================================
-// SDカードログ記録
+// SDカードログ記録(SD書き込みは別タスク)
 // -----------------------------------------------------
+//  メインタスク(loop)
+//    ・記録スイッチ監視、AHT21読み取り、CSV行生成、RAMバッファへの蓄積
+//    ・I2C(MCP23017/AHT21)とOLEDはここだけが触る
+//    ・1分ごと、またはスイッチOFF時に、バッファをキューでSDタスクへ渡す
+//  SDタスク
+//    ・SDカードへの書き込み(ファイル作成・追記・再マウント)だけを担当
+//    ・SDが遅くても、loop(GPS受信・BLE・OLED)は止まらない
+//
 //  ・MCP23017 GPA3 のスライドスイッチが HIGH の間だけ記録
-//  ・GPSデータを1秒ごとにRAMへ貯め、1分ごとにSDへ保存
 //  ・スイッチがOFFになったら、1分経過を待たず残りを即保存
 //  ・記録中は MCP23017 GPB1(9) のLEDを点灯
 //  ・記録を開始するたびに /log_0001.csv, /log_0002.csv ... を新規作成
@@ -518,19 +537,52 @@ static const uint32_t LOG_ROW_INTERVAL_MS   = 1000;    // RAMバッファへ積�
 static const uint32_t LOG_FLUSH_INTERVAL_MS = 60000;   // SDへ保存する周期
 static const size_t   LOG_BUFFER_MAX        = 16384;   // SD異常時にRAMを使い切らないための上限
 
-static bool     sdReady     = false;   // SDカードが使える状態か
+static const uint32_t     SD_TASK_STACK    = 8192;
+static const UBaseType_t  SD_TASK_PRIORITY = 1;
+static const UBaseType_t  LOG_QUEUE_LEN    = 8;
+
+// ログCSVのヘッダー(GPS + AHT21の温湿度)
+static const char LOG_HEADER[] =
+    "datetime,latitude,longitude,altitude,"
+    "speed_kmh,course,satellites,"
+    "temperature_c,humidity_pct\r\n";
+
+// メインタスク → SDタスクへの指示
+enum LogJobType : uint8_t
+{
+    LOG_JOB_START,   // 新しいログファイルを作る
+    LOG_JOB_WRITE,   // バッファを追記する
+    LOG_JOB_STOP     // バッファを追記して記録を終える
+};
+
+struct LogJob
+{
+    LogJobType type;
+    String*    data;   // WRITE/STOP時のみ。受け取ったSDタスクがdeleteする
+};
+
+static QueueHandle_t logQueue = nullptr;
+
+// SDタスク → メインタスクへ(OLED表示・LED用)
+static volatile bool logSdError = false;
+
+// --- SDタスクだけが触る変数(setupで初期化した後) ---
+static bool   sdReady = false;   // SDカードが使える状態か
+static String logPath;           // 記録中のファイル名
+static String pendingData;       // まだ書けていないデータ(失敗時の再試行用)
+
+// --- メインタスクだけが触る変数 ---
 static bool     recSwitchOn = false;   // スイッチ状態(チャタリング除去後)
 static bool     logSession  = false;   // 記録セッション中か
-static bool     logError    = false;   // 直近の保存に失敗しているか
-static String   logPath;               // 記録中のファイル名
 static String   logBuffer;             // 1分間分のバッファ
 static uint32_t lastLogRow  = 0;
 static uint32_t lastFlush   = 0;
 
-// -----------------------------------------------------
-// SDマウント(再マウント兼用)
-// -----------------------------------------------------
+// =====================================================
+// ここからSDタスク側
+// =====================================================
 
+// SDマウント(再マウント兼用)
 static bool SD_mount()
 {
     SD.end();
@@ -538,33 +590,7 @@ static bool SD_mount()
     return SD.begin(SD_CS, SPI, SD_FREQ_HZ);
 }
 
-// -----------------------------------------------------
-// 記録スイッチ読み取り
-// 20ms周期で読み、2回連続で同じ値なら確定(チャタリング除去)
-// -----------------------------------------------------
-
-static void SDLog_readSwitch()
-{
-    static uint32_t lastPoll = 0;
-    static bool     prev     = false;
-
-    if (millis() - lastPoll < 20)
-        return;
-
-    lastPoll = millis();
-
-    bool now = (mcp.digitalRead(MCP_PIN_REC_SW) == HIGH);
-
-    if (now == prev)
-        recSwitchOn = now;
-
-    prev = now;
-}
-
-// -----------------------------------------------------
 // ログファイル準備(未マウントならマウント、未作成なら新規作成)
-// -----------------------------------------------------
-
 static bool SDLog_prepareFile()
 {
     if (!sdReady)
@@ -601,72 +627,280 @@ static bool SDLog_prepareFile()
         return false;
     }
 
-    f.print(CSV_HEADER);
+    f.print(LOG_HEADER);
     f.close();
 
     logPath = path;
 
+    Serial.printf("ログファイル作成: %s\n", logPath.c_str());
+
     return true;
 }
 
-// -----------------------------------------------------
-// バッファ → SD保存
-// 失敗した場合はバッファを残し、次の保存周期で再試行する
-// -----------------------------------------------------
-
-static bool SDLog_flush()
+// pendingData → SD追記
+// 失敗した場合はデータを残し、次の保存で再試行する
+static bool SDLog_writePending()
 {
-    lastFlush = millis();
-
     if (!SDLog_prepareFile())
     {
-        logError = true;
         Serial.println("SD保存失敗: ファイルを準備できません");
         return false;
     }
 
-    size_t len = logBuffer.length();
+    size_t len = pendingData.length();
 
-    if (len > 0)
+    if (len == 0)
+        return true;
+
+    File f = SD.open(logPath, FILE_APPEND);
+
+    if (!f)
     {
-        File f = SD.open(logPath, FILE_APPEND);
-
-        if (!f)
-        {
-            sdReady  = false;
-            logError = true;
-            Serial.println("SD保存失敗: ファイルを開けません");
-            return false;
-        }
-
-        size_t written = f.write(
-            reinterpret_cast<const uint8_t*>(logBuffer.c_str()),
-            len
-        );
-
-        f.close();
-
-        // 書けた分だけバッファから除く
-        logBuffer.remove(0, written);
-
-        if (written != len)
-        {
-            sdReady  = false;
-            logError = true;
-            Serial.println("SD保存失敗: 書き込みが途中で止まりました");
-            return false;
-        }
-
-        Serial.printf(
-            "SD保存: %u bytes -> %s\n",
-            (unsigned)len,
-            logPath.c_str()
-        );
+        sdReady = false;
+        Serial.println("SD保存失敗: ファイルを開けません");
+        return false;
     }
 
-    logError = false;
+    size_t written = f.write(
+        reinterpret_cast<const uint8_t*>(pendingData.c_str()),
+        len
+    );
+
+    f.close();
+
+    // 書けた分だけ除く
+    pendingData.remove(0, written);
+
+    if (written != len)
+    {
+        sdReady = false;
+        Serial.println("SD保存失敗: 書き込みが途中で止まりました");
+        return false;
+    }
+
+    Serial.printf(
+        "SD保存: %u bytes -> %s\n",
+        (unsigned)len,
+        logPath.c_str()
+    );
 
     return true;
+}
+
+// SDタスク本体
+static void SDLog_task(void* arg)
+{
+    LogJob job;
+
+    for (;;)
+    {
+        if (xQueueReceive(logQueue, &job, portMAX_DELAY) != pdTRUE)
+            continue;
+
+        if (job.type == LOG_JOB_START)
+        {
+            logPath     = "";
+            pendingData = "";
+            logSdError  = !SDLog_prepareFile();
+
+            if (logSdError)
+                Serial.println("ログ記録開始失敗: SDカードを確認してください");
+
+            continue;
+        }
+
+        // WRITE / STOP
+        if (job.data)
+        {
+            if (pendingData.length() + job.data->length() <= LOG_BUFFER_MAX)
+                pendingData += *job.data;
+            else
+                Serial.println("SDバッファ上限: データを破棄しました");
+
+            delete job.data;
+        }
+
+        bool ok = SDLog_writePending();
+
+        if (job.type == LOG_JOB_STOP)
+        {
+            if (!ok)
+                Serial.println("停止時の保存に失敗: 残りのデータを破棄します");
+
+            pendingData = "";
+            logPath     = "";
+            logSdError  = false;
+        }
+        else
+        {
+            logSdError = !ok;
+        }
+    }
+}
+
+// キュー作成 + SDタスク起動(setupのSD初期化後に呼ぶ)
+static void SDLog_begin()
+{
+    logQueue = xQueueCreate(LOG_QUEUE_LEN, sizeof(LogJob));
+
+    if (!logQueue)
+    {
+        Serial.println("ログ用キューの作成に失敗");
+        return;
+    }
+
+    BaseType_t ok = xTaskCreate(
+        SDLog_task,
+        "SDLog",
+        SD_TASK_STACK,
+        nullptr,
+        SD_TASK_PRIORITY,
+        nullptr
+    );
+
+    if (ok != pdPASS)
+    {
+        Serial.println("SDログタスクの起動に失敗");
+
+        vQueueDelete(logQueue);
+        logQueue = nullptr;
+    }
+}
+
+// =====================================================
+// ここからメインタスク側
+// =====================================================
+
+// -----------------------------------------------------
+// 記録スイッチ読み取り
+// 20ms周期で読み、2回連続で同じ値なら確定(チャタリング除去)
+// -----------------------------------------------------
+
+static void SDLog_readSwitch()
+{
+    static uint32_t lastPoll = 0;
+    static bool     prev     = false;
+
+    if (millis() - lastPoll < 20)
+        return;
+
+    lastPoll = millis();
+
+    bool now = (mcp.digitalRead(MCP_PIN_REC_SW) == HIGH);
+
+    if (now == prev)
+        recSwitchOn = now;
+
+    prev = now;
+}
+
+// -----------------------------------------------------
+// AHT21 温湿度(ノンブロッキング)
+// 測定開始 → 100ms後に結果を読む、を2秒周期で繰り返す
+// 初期化はsetupのaht.begin()で済んでいる前提
+// -----------------------------------------------------
+
+#define AHT_I2C_ADDR 0x38
+
+static const uint32_t AHT_INTERVAL_MS = 2000;   // 連続測定による自己発熱を避ける
+static const uint32_t AHT_CONV_MS     = 100;    // 変換待ち(データシート上は約80ms)
+
+static bool     ahtMeasuring   = false;
+static bool     ahtValid       = false;
+static uint32_t ahtStarted     = 0;
+static uint32_t ahtLastTrigger = 0;
+static float    ahtTemp        = 0;
+static float    ahtHum         = 0;
+
+static uint8_t AHT_crc8(const uint8_t* data, uint8_t len)
+{
+    uint8_t crc = 0xFF;
+
+    for (uint8_t i = 0; i < len; i++)
+    {
+        crc ^= data[i];
+
+        for (uint8_t b = 0; b < 8; b++)
+            crc = (crc & 0x80) ? (uint8_t)((crc << 1) ^ 0x31)
+                               : (uint8_t)(crc << 1);
+    }
+
+    return crc;
+}
+
+static void AHT_poll()
+{
+    if (!ahtMeasuring)
+    {
+        if (millis() - ahtLastTrigger < AHT_INTERVAL_MS)
+            return;
+
+        ahtLastTrigger = millis();
+
+        Wire.beginTransmission(AHT_I2C_ADDR);
+        Wire.write(0xAC);
+        Wire.write(0x33);
+        Wire.write(0x00);
+
+        if (Wire.endTransmission() != 0)
+        {
+            ahtValid = false;
+            return;
+        }
+
+        ahtMeasuring = true;
+        ahtStarted   = millis();
+        return;
+    }
+
+    if (millis() - ahtStarted < AHT_CONV_MS)
+        return;
+
+    ahtMeasuring = false;
+
+    uint8_t buf[7];
+
+    if (Wire.requestFrom((uint8_t)AHT_I2C_ADDR, (uint8_t)7) != 7)
+    {
+        ahtValid = false;
+        return;
+    }
+
+    for (uint8_t i = 0; i < 7; i++)
+        buf[i] = Wire.read();
+
+    // busyビット、またはCRC不一致なら無効
+    if ((buf[0] & 0x80) || AHT_crc8(buf, 6) != buf[6])
+    {
+        ahtValid = false;
+        return;
+    }
+
+    uint32_t rawH =
+        ((uint32_t)buf[1] << 12) |
+        ((uint32_t)buf[2] << 4)  |
+        (buf[3] >> 4);
+
+    uint32_t rawT =
+        ((uint32_t)(buf[3] & 0x0F) << 16) |
+        ((uint32_t)buf[4] << 8)           |
+        buf[5];
+
+    ahtHum   = rawH * 100.0f / 1048576.0f;
+    ahtTemp  = rawT * 200.0f / 1048576.0f - 50.0f;
+    ahtValid = true;
+}
+
+// -----------------------------------------------------
+// SDタスクへ指示を送る
+// -----------------------------------------------------
+
+static bool SDLog_send(const LogJob& job, uint32_t waitMs)
+{
+    if (!logQueue)
+        return false;
+
+    return xQueueSend(logQueue, &job, pdMS_TO_TICKS(waitMs)) == pdTRUE;
 }
 
 // -----------------------------------------------------
@@ -676,44 +910,97 @@ static bool SDLog_flush()
 static void SDLog_start()
 {
     logSession = true;
-    logError   = false;
-    logPath    = "";
-    logBuffer  = "";
+    logSdError = false;
+
+    logBuffer = "";
     logBuffer.reserve(8192);
 
     lastLogRow = 0;
     lastFlush  = millis();
 
-    if (SDLog_prepareFile())
+    // 温湿度は直ちに測り始める
+    ahtMeasuring   = false;
+    ahtValid       = false;
+    ahtLastTrigger = millis() - AHT_INTERVAL_MS;
+
+    LogJob job = { LOG_JOB_START, nullptr };
+
+    if (SDLog_send(job, 1000))
     {
-        Serial.printf("ログ記録開始: %s\n", logPath.c_str());
+        Serial.println("ログ記録開始");
     }
     else
     {
-        logError = true;
-        Serial.println("ログ記録開始失敗: SDカードを確認してください");
+        logSdError = true;
+        Serial.println("ログ記録開始失敗: SDタスクに指示を送れません");
     }
 }
 
 // -----------------------------------------------------
+// バッファをSDタスクへ渡す
+//   LOG_JOB_WRITE : 1分ごと(キューが詰まっていたら次の周期に回す)
+//   LOG_JOB_STOP  : 記録停止時(1分を待たず即保存)
+// -----------------------------------------------------
+
+static void SDLog_dispatch(LogJobType type)
+{
+    String* data = nullptr;
+
+    if (logBuffer.length() > 0)
+    {
+        data = new (std::nothrow) String(std::move(logBuffer));
+
+        if (!data)
+        {
+            Serial.println("メモリ不足: SDへの受け渡しに失敗");
+            lastFlush = millis();
+            return;
+        }
+
+        logBuffer = "";
+        logBuffer.reserve(8192);
+    }
+
+    LogJob job = { type, data };
+
+    uint32_t waitMs = (type == LOG_JOB_STOP) ? 2000 : 0;
+
+    if (!SDLog_send(job, waitMs))
+    {
+        if (data)
+        {
+            if (type == LOG_JOB_WRITE)
+            {
+                // SDタスクが詰まっている: バッファに戻して次の周期で再送
+                logBuffer = std::move(*data);
+            }
+            else
+            {
+                Serial.println("停止時の保存に失敗: データを破棄します");
+            }
+
+            delete data;
+        }
+    }
+
+    lastFlush = millis();
+}
+
+// -----------------------------------------------------
 // 記録停止(スイッチ ON → OFF)
-// 1分経過を待たず、残りを即保存
 // -----------------------------------------------------
 
 static void SDLog_stop()
 {
     Serial.println("ログ記録停止: 残りのデータを保存します");
 
-    SDLog_flush();
+    SDLog_dispatch(LOG_JOB_STOP);
 
     logSession = false;
-    logError   = false;
-    logBuffer  = "";
-    logPath    = "";
 }
 
 // -----------------------------------------------------
-// 1秒ごとにGPSデータをバッファへ追加
+// 1秒ごとにGPS+温湿度の行をバッファへ追加
 // -----------------------------------------------------
 
 static void SDLog_collect()
@@ -726,7 +1013,19 @@ static void SDLog_collect()
 
     lastLogRow = millis();
 
-    String row = buildCsvRow();
+    String row = buildGpsFields();
+
+    row += ',';
+
+    if (ahtValid)
+        row += String(ahtTemp, 2);
+
+    row += ',';
+
+    if (ahtValid)
+        row += String(ahtHum, 2);
+
+    row += "\r\n";
 
     if (logBuffer.length() + row.length() <= LOG_BUFFER_MAX)
         logBuffer += row;
@@ -747,16 +1046,18 @@ void SDLog_update()
 
     if (logSession)
     {
+        AHT_poll();
+
         SDLog_collect();
 
         if (millis() - lastFlush >= LOG_FLUSH_INTERVAL_MS)
-            SDLog_flush();
+            SDLog_dispatch(LOG_JOB_WRITE);
     }
 
     // SD記録中LED(変化したときだけI2Cへ書き込む)
     static bool ledOn = false;
 
-    bool wantLed = logSession && !logError;
+    bool wantLed = logSession && !logSdError;
 
     if (wantLed != ledOn)
     {
@@ -777,7 +1078,7 @@ void SDLog_drawStatus()
     {
         mprint(0, y, "記録:OFF");
     }
-    else if (logError)
+    else if (logSdError)
     {
         mprint(0, y, "記録:SDエラー");
     }
@@ -986,6 +1287,12 @@ void setup()
     {
         SD_about();
     }
+
+    // ---------------------------------------------
+    // SDログ用タスク起動
+    // ---------------------------------------------
+
+    SDLog_begin();
 
     // ---------------------------------------------
     // GPS UART初期化
