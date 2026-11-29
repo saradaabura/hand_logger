@@ -282,24 +282,20 @@ bool BLE_notifyText(const String& text)
 
 void BLE_setup()
 {
-    Serial.println("BLE初期化中...");
+    Serial.println();
+    Serial.println("===== BLE INITIALIZATION =====");
 
     NimBLEDevice::init("GPS-LOGGER");
 
-    // MTU設定
     NimBLEDevice::setMTU(185);
 
     // BLE Server
     bleServer = NimBLEDevice::createServer();
 
-    // BLE Service
     NimBLEService* service =
         bleServer->createService(BLE_SERVICE_UUID);
 
-    // ---------------------------------------------
     // ESP32 → Android
-    // ---------------------------------------------
-
     bleTX = service->createCharacteristic(
         BLE_TX_UUID,
         NIMBLE_PROPERTY::NOTIFY
@@ -307,40 +303,60 @@ void BLE_setup()
 
     bleTX->setCallbacks(new BLECallbacks());
 
-    // ---------------------------------------------
     // Android → ESP32
-    // ---------------------------------------------
-
     service->createCharacteristic(
         BLE_RX_UUID,
         NIMBLE_PROPERTY::WRITE |
         NIMBLE_PROPERTY::WRITE_NR
     );
 
-    // NimBLE-Arduino 2.xではServerを開始する
-    if (!bleServer->start())
-    {
-        Serial.println("BLE Server Start Failed");
-        return;
-    }
+    // GATT Server開始
+    bool serverOK = bleServer->start();
 
-    // ---------------------------------------------
+    Serial.printf(
+        "Server Start: %s\n",
+        serverOK ? "OK" : "FAILED"
+    );
+
     // Advertising
-    // ---------------------------------------------
-
     NimBLEAdvertising* advertising =
         NimBLEDevice::getAdvertising();
 
-    advertising->addServiceUUID(BLE_SERVICE_UUID);
-
-    advertising->setName("GPS-LOGGER");
-
+    // 先にScan Responseを有効化
     advertising->enableScanResponse(true);
 
-    advertising->start();
+    // サービスUUID登録
+    bool uuidOK =
+        advertising->addServiceUUID(BLE_SERVICE_UUID);
 
-    Serial.println("BLE Advertising Started!");
-    Serial.println("Device Name: GPS-LOGGER");
+    // デバイス名登録
+    bool nameOK =
+        advertising->setName("GPS-LOGGER");
+
+    Serial.printf(
+        "Service UUID: %s\n",
+        uuidOK ? "OK" : "FAILED"
+    );
+
+    Serial.printf(
+        "Device Name: %s\n",
+        nameOK ? "OK" : "FAILED"
+    );
+
+    // 広告開始
+    bool advOK = advertising->start();
+
+    Serial.printf(
+        "Advertising: %s\n",
+        advOK ? "STARTED" : "FAILED"
+    );
+
+    Serial.printf(
+        "Advertising State: %s\n",
+        advertising->isAdvertising() ? "ACTIVE" : "INACTIVE"
+    );
+
+    Serial.println("==============================");
 }
 
 // =====================================================
@@ -822,6 +838,13 @@ void loop()
                 gps.RMC.local_datetime.c_str()
             );
         }
+    }
+    else{
+        mprint(0, 0, "エイセイをさがしています。");
+        std::string str =
+            std::to_string(gps.GSV.num_satellites);
+        mprint(0, 8, "現在のエイセイ数:");
+        mprint(72, 8, str.c_str());
     }
 
     // ---------------------------------------------
