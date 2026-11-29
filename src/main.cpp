@@ -8,6 +8,7 @@
 #include <PTSolns_AHTx.h>
 #include <SD.h>
 #include <TinyGPSPlus.h>
+#include <pygps2.h>
 
 // UART設定
 static const int RXPin = D7, TXPin = D6;
@@ -64,44 +65,15 @@ sfe_lsm_data_t gyroData;
 
 PTSolns_AHTx aht;
 
-TinyGPSPlus gps;
-HardwareSerial gpsuart(1);
+static String line;
+static uint32_t last_print = 0;
 
-// GSVセンテンスから視界内の衛星数を取得
-TinyGPSCustom gsvGN(gps, "GNGSV", 3);
-TinyGPSCustom gsvGP(gps, "GPGSV", 3);
-TinyGPSCustom gsvGL(gps, "GLGSV", 3);
-TinyGPSCustom gsvGA(gps, "GAGSV", 3);
-TinyGPSCustom gsvGB(gps, "GBGSV", 3);
-TinyGPSCustom gsvBD(gps, "BDGSV", 3);
-TinyGPSCustom gsvGQ(gps, "GQGSV", 3);
-TinyGPSCustom gsvQZ(gps, "QZGSV", 3);
+static volatile uint32_t epochs = 0;
+static void on_update() { ++epochs; }
 
-// 衛星数の保存
-int satsGN = -1;
-int satsGP = -1;
-int satsGL = -1;
-int satsGA = -1;
-int satsGB = -1;
-int satsBD = -1;
-int satsGQ = -1;
-int satsQZ = -1;
+pygps2 gps(true, true, true, true, true, true, "GGA", on_update);
 
-// 最終更新時刻
-uint32_t timeGN = 0;
-uint32_t timeGP = 0;
-uint32_t timeGL = 0;
-uint32_t timeGA = 0;
-uint32_t timeGB = 0;
-uint32_t timeBD = 0;
-uint32_t timeGQ = 0;
-uint32_t timeQZ = 0;
 
-static void smartDelay(unsigned long ms);
-static void printFloat(float val, bool valid, int len, int prec);
-static void printInt(unsigned long val, bool valid, int len);
-static void printDateTime(TinyGPSDate &d, TinyGPSTime &t);
-static void printStr(const char *str, int len);
 
 uint8_t mputc(uint8_t x, uint8_t y, uint16_t code)
 {
@@ -176,83 +148,6 @@ void SD_about()
     Serial.print("Card Size: ");
     Serial.print(cardSize);
     Serial.println(" MB");
-}
-
-// GSVから衛星数を更新
-void updateGSV(
-    TinyGPSCustom &field,
-    int &count,
-    uint32_t &lastUpdate)
-{
-    if (field.isUpdated())
-    {
-        const char *value = field.value();
-
-        if (value != nullptr && value[0] != '\0')
-        {
-            count = atoi(value);
-            lastUpdate = millis();
-        }
-        else
-        {
-            count = -1;
-        }
-    }
-}
-
-// 最終更新から10秒以内か確認
-bool isGSVFresh(int count, uint32_t lastUpdate)
-{
-    return count >= 0 &&
-           (uint32_t)(millis() - lastUpdate) < 10000;
-}
-
-// 視界内の衛星数を取得
-int getSatellitesInView()
-{
-    // GNがあれば全体の集計値を優先
-    if (isGSVFresh(satsGN, timeGN))
-        return satsGN;
-
-    // GNがない場合は各衛星システムの値を合計
-    int total = 0;
-    bool found = false;
-    if (isGSVFresh(satsGP, timeGP))
-    {
-        total += satsGP;
-        found = true;
-    }
-    if (isGSVFresh(satsGL, timeGL))
-    {
-        total += satsGL;
-        found = true;
-    }
-    if (isGSVFresh(satsGA, timeGA))
-    {
-        total += satsGA;
-        found = true;
-    }
-    if (isGSVFresh(satsGB, timeGB))
-    {
-        total += satsGB;
-        found = true;
-    }
-    if (isGSVFresh(satsBD, timeBD))
-    {
-        total += satsBD;
-        found = true;
-    }
-    if (isGSVFresh(satsGQ, timeGQ))
-    {
-        total += satsGQ;
-        found = true;
-    }
-    if (isGSVFresh(satsQZ, timeQZ))
-    {
-        total += satsQZ;
-        found = true;
-    }
-    return found ? total : -1;
 }
 
 void setup()
@@ -366,188 +261,46 @@ void loop()
     // 1. GPSデータ受信
     // =====================================
 
-    while (gpsuart.available() > 0)
-    {
-        gps.encode(gpsuart.read());
+    while (gpsuart.available()) {
+        char c = (char)GPS_SERIAL.read();
+        if (c == '\n') {
+            line.trim();                                   // readline().strip() 相当
+            if (line.length() > 0) gps.analyze_sentence(line);
+            line = "";
+        } else if (c != '\r' && line.length() < 200) {
+            line += c;
+        }
     }
 
-    // =====================================
-    // 2. GSV衛星情報を更新
-    // =====================================
-
-    updateGSV(gsvGN, satsGN, timeGN);
-    updateGSV(gsvGP, satsGP, timeGP);
-    updateGSV(gsvGL, satsGL, timeGL);
-    updateGSV(gsvGA, satsGA, timeGA);
-    updateGSV(gsvGB, satsGB, timeGB);
-    updateGSV(gsvBD, satsBD, timeBD);
-    updateGSV(gsvGQ, satsGQ, timeGQ);
-    updateGSV(gsvQZ, satsQZ, timeQZ);
-
-    // =====================================
-    // 3. OLED表示更新
-    // =====================================
 
     static uint32_t lastDisplay = 0;
-
     if (millis() - lastDisplay < 250)
         return;
-
     lastDisplay = millis();
-
     char line[64];
-
     canvas.fillScreen(TFT_BLACK);
-
-    // -------------------------------------
-    // 緯度
-    // -------------------------------------
-
-    if (gps.location.isValid())
-    {
-        snprintf(
-            line,
-            sizeof(line),
-            "緯度:%.6f",
-            gps.location.lat()
-        );
-    }
-    else
-    {
-        snprintf(line, sizeof(line), "緯度:---");
-    }
-
-    mprint(0, 0, line);
-
-    // -------------------------------------
-    // 経度
-    // -------------------------------------
-
-    if (gps.location.isValid())
-    {
-        snprintf(
-            line,
-            sizeof(line),
-            "経度:%.6f",
-            gps.location.lng()
-        );
-    }
-    else
-    {
-        snprintf(line, sizeof(line), "経度:---");
-    }
-
-    mprint(0, 8, line);
-
-    // -------------------------------------
-    // 高度
-    // -------------------------------------
-
-    if (gps.altitude.isValid())
-    {
-        snprintf(
-            line,
-            sizeof(line),
-            "高度:%.2fm",
-            gps.altitude.meters()
-        );
-    }
-    else
-    {
-        snprintf(line, sizeof(line), "高度:---");
-    }
-
-    mprint(0, 16, line);
-
-    // -------------------------------------
-    // 速度
-    // -------------------------------------
-
-    if (gps.speed.isValid())
-    {
-        snprintf(
-            line,
-            sizeof(line),
-            "速度:%.2fkm/h",
-            gps.speed.kmph()
-        );
-    }
-    else
-    {
-        snprintf(line, sizeof(line), "速度:---");
-    }
-
     mprint(0, 24, line);
-
-    // -------------------------------------
-    // 衛星数
-    // -------------------------------------
-
-    int usingSatellites = -1;
-    int viewingSatellites = getSatellitesInView();
-
-    if (gps.satellites.isValid())
-    {
-        usingSatellites = gps.satellites.value();
-    }
-
-    if (usingSatellites >= 0 && viewingSatellites >= 0)
-    {
-        snprintf(
-            line,
-            sizeof(line),
-            "衛星:U%02d/V%02d",
-            usingSatellites,
-            viewingSatellites
-        );
-    }
-    else if (usingSatellites >= 0)
-    {
-        snprintf(
-            line,
-            sizeof(line),
-            "衛星:U%02d/V--",
-            usingSatellites
-        );
-    }
-    else
-    {
-        snprintf(line, sizeof(line), "衛星:U--/V--");
-    }
-
-    mprint(0, 32, line);
-
-    // -------------------------------------
-    // 方位
-    // -------------------------------------
-
-    if (gps.course.isValid())
-    {
-        double course = gps.course.deg();
-
-        const char *direction =
-            TinyGPSPlus::cardinal(course);
-
-        snprintf(
-            line,
-            sizeof(line),
-            "方位:%.0fdeg %s",
-            course,
-            direction
-        );
-    }
-    else
-    {
-        snprintf(line, sizeof(line), "方位:---");
-    }
-
-    mprint(0, 40, line);
-
-    // =====================================
-    // 4. OLEDへ転送
-    // =====================================
-
     canvas.pushSprite(0, 0);
+    if (millis() - last_print >= 1000) {
+        last_print = millis();
+        if (gps.RMC) {                                     // Python の `if gnss.RMC:` 相当
+            Serial.print("Lat: ");
+            Serial.print(gps.RMC.latitude);                // 度 (String)。例 "35.71872427966666666666666667"
+            Serial.print(" Lon: ");
+            Serial.print(gps.RMC.longitude);
+            Serial.print(" Speed: ");
+            Serial.print(gps.RMC.speed_over_ground);      // ノット (String)
+            Serial.print(" Course: "); 
+            Serial.print(gps.RMC.course_over_ground);
+            Serial.print(" Satellites: ");
+            Serial.print(gps.GSV.num_satellites);
+            
+            if (gps.RMC.datetime_valid) {
+                Serial.print("  local: ");
+                Serial.print(gps.RMC.local_datetime);
+            }
+            Serial.println();
+    }
 }
 /*
 美咲フォントテスト
@@ -655,85 +408,3 @@ void loop()
   delay(70);
 }
 */
-
-static void smartDelay(unsigned long ms)
-{
-    unsigned long start = millis();
-    do
-    {
-      while (gpsuart.available() > 0)
-      {
-          gps.encode(gpsuart.read());
-      }
-
-    } while (millis() - start < ms);
-}
-static void printFloat(float val, bool valid, int len, int prec)
-{
-  if (!valid)
-  {
-    while (len-- > 1)
-      Serial.print('*');
-    Serial.print(' ');
-  }
-  else
-  {
-    Serial.print(val, prec);
-    int vi = abs((int)val);
-    int flen = prec + (val < 0.0 ? 2 : 1); // . and -
-    flen += vi >= 1000 ? 4 : vi >= 100 ? 3 : vi >= 10 ? 2 : 1;
-    for (int i=flen; i<len; ++i)
-      Serial.print(' ');
-  }
-  smartDelay(0);
-}
-
-static void printInt(unsigned long val, bool valid, int len)
-{
-  char sz[32] = "*****************";
-  if (valid)
-    sprintf(sz, "%ld", val);
-  sz[len] = 0;
-  for (int i=strlen(sz); i<len; ++i)
-    sz[i] = ' ';
-  if (len > 0) 
-    sz[len-1] = ' ';
-  Serial.print(sz);
-  smartDelay(0);
-}
-
-static void printDateTime(TinyGPSDate &d, TinyGPSTime &t)
-{
-  if (!d.isValid())
-  {
-    Serial.print(F("********** "));
-  }
-  else
-  {
-    char sz[32];
-    sprintf(sz, "%02d/%02d/%02d ", d.month(), d.day(), d.year());
-    Serial.print(sz);
-  }
-  
-  if (!t.isValid())
-  {
-    Serial.print(F("******** "));
-  }
-  else
-  {
-    char sz[32];
-    sprintf(sz, "%02d:%02d:%02d ", t.hour(), t.minute(), t.second());
-    Serial.print(sz);
-  }
-
-  printInt(d.age(), d.isValid(), 5);
-  smartDelay(0);
-}
-
-static void printStr(const char *str, int len)
-{
-  int slen = strlen(str);
-  for (int i=0; i<len; ++i)
-    Serial.print(i<slen ? str[i] : ' ');
-  smartDelay(0);
-}
