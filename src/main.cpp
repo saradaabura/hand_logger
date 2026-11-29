@@ -11,6 +11,8 @@
 #include <pygps2.h>
 
 // UART設定
+HardwareSerial gpsuart(1);
+
 static const int RXPin = D7, TXPin = D6;
 static const uint32_t GPSBaud = 115200;
 
@@ -257,12 +259,9 @@ void setup()
 
 void loop()
 {
-    // =====================================
-    // 1. GPSデータ受信
-    // =====================================
-
+    // GPSデータ受信・解析
     while (gpsuart.available()) {
-        char c = (char)GPS_SERIAL.read();
+        char c = (char)gpsuart.read();
         if (c == '\n') {
             line.trim();                                   // readline().strip() 相当
             if (line.length() > 0) gps.analyze_sentence(line);
@@ -281,10 +280,12 @@ void loop()
     canvas.fillScreen(TFT_BLACK);
     mprint(0, 24, line);
     canvas.pushSprite(0, 0);
+
     if (millis() - last_print >= 1000) {
         last_print = millis();
         if (gps.RMC) {                                     // Python の `if gnss.RMC:` 相当
             Serial.print("Lat: ");
+            
             Serial.print(gps.RMC.latitude);                // 度 (String)。例 "35.71872427966666666666666667"
             Serial.print(" Lon: ");
             Serial.print(gps.RMC.longitude);
@@ -300,111 +301,6 @@ void loop()
                 Serial.print(gps.RMC.local_datetime);
             }
             Serial.println();
+        }
     }
 }
-/*
-美咲フォントテスト
-void loop()
-{
-    bool button1 = !mcp.digitalRead(0);
-    bool button2 = !mcp.digitalRead(1);
-    bool button3 = !mcp.digitalRead(2);
-
-    canvas.fillScreen(TFT_BLACK);
-
-    // Misakiフォントで日本語を描画
-    mprint(0, 0, "ボタン状態:");
-    mprint(0, 8, button1 ? "ボタン1: オン" : "ボタン1: オフ");
-    mprint(0, 16, button2 ? "ボタン2: オン" : "ボタン2: オフ");
-    mprint(0, 24, button3 ? "ボタン3: オン" : "ボタン3: オフ");
-
-    // OLEDに転送
-    canvas.pushSprite(0, 0);
-
-    delay(70);
-}
-
-*/
-/*
-テスト動作
-void loop()
-{
-  // ボタンの状態を読み取る
-  bool button1 = !mcp.digitalRead(0); // ボタン1
-  bool button2 = !mcp.digitalRead(1); // ボタン2
-  bool button3 = !mcp.digitalRead(2); // ボタン3
-  float temp;
-  float humidity;
-  AHTxStatus st = aht.readTemperatureHumidity(temp, humidity, 120);
-
-  canvas.fillScreen(TFT_BLACK);
-  canvas.setCursor(0, 0);
-  canvas.print("Button1: ");
-  canvas.println(button1 ? "Pressed" : "Released");
-  canvas.print("Button2: ");
-  canvas.println(button2 ? "Pressed" : "Released");
-  canvas.print("Button3: ");
-  canvas.println(button3 ? "Pressed" : "Released");
-
-  if (st == AHTX_OK) {
-    canvas.print("Temp: ");
-    canvas.print(temp);
-    canvas.println(" C");
-    canvas.print("Humidity: ");
-    canvas.print(humidity);
-    canvas.println(" %");
-  } else {
-    canvas.println("AHTx Error");
-  }
-
-  canvas.pushSprite(0, 0);
-
-  /*
-  IMU使うとき用に...
-  if (lsm6ds.checkStatus())
-    {
-        lsm6ds.getAccel(&accelData);
-        lsm6ds.getGyro(&gyroData);
-        Serial.print("Accelerometer: ");
-        Serial.print("X: ");
-        Serial.print(accelData.xData);
-        Serial.print(" ");
-        Serial.print("Y: ");
-        Serial.print(accelData.yData);
-        Serial.print(" ");
-        Serial.print("Z: ");
-        Serial.print(accelData.zData);
-        Serial.println(" ");
-        Serial.print("Gyroscope: ");
-        Serial.print("X: ");
-        Serial.print(gyroData.xData);
-        Serial.print(" ");
-        Serial.print("Y: ");
-        Serial.print(gyroData.yData);
-        Serial.print(" ");
-        Serial.print("Z: ");
-        Serial.print(gyroData.zData);
-        Serial.println(" ");
-        // OLEDに表示
-        canvas.println("Accelerometer: ");
-        canvas.print("X: ");
-        canvas.print(accelData.xData);
-        canvas.print(" ");
-        canvas.print("Y: ");
-        canvas.print(accelData.yData);
-        canvas.println("Gyroscope: ");
-        canvas.print("X: ");
-        canvas.print(gyroData.xData);
-        canvas.print(" ");
-        canvas.print("Y: ");
-        canvas.print(gyroData.yData);
-        canvas.println(" ");
-        canvas.print("Z: ");
-        canvas.print(gyroData.zData);
-        canvas.println(" ");
-    }
-    
-
-  delay(70);
-}
-*/
