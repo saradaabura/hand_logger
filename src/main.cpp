@@ -199,6 +199,11 @@ void setup()
   mcp.pinMode(0, INPUT_PULLUP);
   mcp.pinMode(1, INPUT_PULLUP);
   mcp.pinMode(2, INPUT_PULLUP);
+  mcp.pinMode(3, INPUT);
+  // LED出力　設定
+  mcp.pinMode(8, OUTPUT);
+  mcp.pinMode(9, OUTPUT);
+  mcp.pinMode(10, OUTPUT);
 
   // LSM6DSV16Xの初期化
   Serial.println("LSM6DSV16Xを初期化中...");
@@ -288,6 +293,7 @@ void loop()
 
     // 画面をクリア
     canvas.fillScreen(TFT_BLACK);
+    mcp.digitalWrite(8, 1);
 
     if (gps.RMC) {
 
@@ -332,4 +338,5 @@ void loop()
 
     // OLEDへ転送
     canvas.pushSprite(0, 0);
+    mcp.digitalWrite(8, 0);
 }
