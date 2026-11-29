@@ -279,15 +279,14 @@ void loop()
     char line[64];
     canvas.fillScreen(TFT_BLACK);
     mprint(0, 24, line);
-    canvas.pushSprite(0, 0);
 
     if (millis() - last_print >= 1000) {
         last_print = millis();
         if (gps.RMC) {
             mprint(0, 0, "イド:");
-            mprint(24, 0, gps.RMC.latitude.c_str());      
+            mprint(24, 0, gps.RMC.latitude.substring(0, 13).c_str());      
             mprint(0, 8, "ケイド:");
-            mprint(32, 8, gps.RMC.longitude.c_str());
+            mprint(32, 8, gps.RMC.longitude.substring(0, 12).c_str());
             mprint(0, 16, "ソクド(km/h):");
             int kmh = gps.RMC.speed_over_ground.toFloat() * 1.852;
             String str_kmh = String(kmh);
@@ -305,4 +304,5 @@ void loop()
             }
         }
     }
+    canvas.pushSprite(0, 0);
 }
