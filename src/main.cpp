@@ -7,18 +7,15 @@
 #include <SparkFun_LSM6DSV16X.h>
 #include <PTSolns_AHTx.h>
 #include <SD.h>
-#include <TinyGPSPlus.h>
 #include <pygps2.h>
 #include <NimBLEDevice.h>
 #include <new>
+#include <math.h>
+#include <string>
 #include <utility>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
 #include <freertos/queue.h>
-
-// =====================================================
-// UART設定
-// =====================================================
 
 HardwareSerial gpsuart(1);
 
@@ -26,18 +23,10 @@ static const int RXPin = D7;
 static const int TXPin = D6;
 static const uint32_t GPSBaud = 115200;
 
-// =====================================================
-// SPI設定
-// =====================================================
-
 #define SD_CS    4
 #define SD_SCK   7
 #define SD_MISO  8
 #define SD_MOSI  9
-
-// =====================================================
-// SSD1306設定
-// =====================================================
 
 class LGFX : public lgfx::LGFX_Device
 {
@@ -79,10 +68,6 @@ public:
 LGFX display;
 static LGFX_Sprite canvas(&display);
 
-// =====================================================
-// センサー
-// =====================================================
-
 Adafruit_MCP23X17 mcp;
 
 SparkFun_LSM6DSV16X lsm6ds;
@@ -92,20 +77,7 @@ sfe_lsm_data_t gyroData;
 
 PTSolns_AHTx aht;
 
-// =====================================================
-// GPS
-// =====================================================
-
 static String line;
-
-static uint32_t last_print = 0;
-
-static volatile uint32_t epochs = 0;
-
-static void on_update()
-{
-    ++epochs;
-}
 
 pygps2 gps(
     true,
@@ -114,14 +86,8 @@ pygps2 gps(
     true,
     true,
     true,
-    "GGA",
-    on_update
+    "GGA"
 );
-
-// =====================================================
-// BLE設定
-// Nordic UART Service互換
-// =====================================================
 
 #define BLE_SERVICE_UUID \
 "6E400001-B5A3-F393-E0A9-E50E24DCCA9E"
@@ -142,11 +108,6 @@ bool bleHeaderSent = false;
 
 uint32_t lastBLESend = 0;
 
-// =====================================================
-// BLE Notify購読状態コールバック
-// NimBLE-Arduino 2.x対応
-// =====================================================
-
 class BLECallbacks : public NimBLECharacteristicCallbacks
 {
     void onSubscribe(
@@ -164,10 +125,6 @@ class BLECallbacks : public NimBLECharacteristicCallbacks
         );
     }
 };
-
-// =====================================================
-// 日本語フォント描画
-// =====================================================
 
 uint8_t mputc(uint8_t x, uint8_t y, uint16_t code)
 {
@@ -201,10 +158,6 @@ uint8_t mputc(uint8_t x, uint8_t y, uint16_t code)
     return width;
 }
 
-// =====================================================
-// 日本語文字列表示
-// =====================================================
-
 void mprint(uint8_t x, uint8_t y, const char* str)
 {
     uint16_t utf16;
@@ -237,11 +190,6 @@ void mprint(uint8_t x, uint8_t y, const char* str)
             break;
     }
 }
-
-// =====================================================
-// BLE文字列送信
-// 20バイト単位で分割
-// =====================================================
 
 bool BLE_notifyText(const String& text)
 {
@@ -281,10 +229,6 @@ bool BLE_notifyText(const String& text)
     return true;
 }
 
-// =====================================================
-// BLE初期化
-// =====================================================
-
 void BLE_setup()
 {
     Serial.println();
@@ -294,13 +238,11 @@ void BLE_setup()
 
     NimBLEDevice::setMTU(185);
 
-    // BLE Server
     bleServer = NimBLEDevice::createServer();
 
     NimBLEService* service =
         bleServer->createService(BLE_SERVICE_UUID);
 
-    // ESP32 → Android
     bleTX = service->createCharacteristic(
         BLE_TX_UUID,
         NIMBLE_PROPERTY::NOTIFY
@@ -308,14 +250,12 @@ void BLE_setup()
 
     bleTX->setCallbacks(new BLECallbacks());
 
-    // Android → ESP32
     service->createCharacteristic(
         BLE_RX_UUID,
         NIMBLE_PROPERTY::WRITE |
         NIMBLE_PROPERTY::WRITE_NR
     );
 
-    // GATT Server開始
     bool serverOK = bleServer->start();
 
     Serial.printf(
@@ -323,18 +263,14 @@ void BLE_setup()
         serverOK ? "OK" : "FAILED"
     );
 
-    // Advertising
     NimBLEAdvertising* advertising =
         NimBLEDevice::getAdvertising();
 
-    // 先にScan Responseを有効化
     advertising->enableScanResponse(true);
 
-    // サービスUUID登録
     bool uuidOK =
         advertising->addServiceUUID(BLE_SERVICE_UUID);
 
-    // デバイス名登録
     bool nameOK =
         advertising->setName("GPS-LOGGER");
 
@@ -348,7 +284,6 @@ void BLE_setup()
         nameOK ? "OK" : "FAILED"
     );
 
-    // 広告開始
     bool advOK = advertising->start();
 
     Serial.printf(
@@ -364,15 +299,10 @@ void BLE_setup()
     Serial.println("==============================");
 }
 
-// =====================================================
-// CSV生成(BLE送信・SDログ共通)
-// =====================================================
-
 static const char CSV_HEADER[] =
     "datetime,latitude,longitude,altitude,"
     "speed_kmh,course,satellites\r\n";
 
-// GPS部分のCSVフィールド(行末の改行なし)
 static String buildGpsFields()
 {
     String datetime =
@@ -384,12 +314,10 @@ static String buildGpsFields()
     String longitude =
         gps.RMC.longitude;
 
-    // GGA高度
     String altitude = gps.GGA
         ? String(gps.GGA.altitude)
         : "";
 
-    // ノット → km/h
     float kmh =
         gps.RMC.speed_over_ground.toFloat() * 1.852;
 
@@ -410,19 +338,13 @@ static String buildGpsFields()
            satellites;
 }
 
-// BLE用: GPSフィールド + 改行
 static String buildCsvRow()
 {
     return buildGpsFields() + "\r\n";
 }
 
-// =====================================================
-// BLE GPS送信
-// =====================================================
-
 void BLE_sendGPS()
 {
-    // 接続・Notify購読確認
     if (bleServer == nullptr ||
         bleServer->getConnectedCount() == 0 ||
         !bleSubscribed)
@@ -431,19 +353,13 @@ void BLE_sendGPS()
         return;
     }
 
-    // GPS情報確認
     if (!gps.RMC)
         return;
 
-    // 1秒周期
     if (millis() - lastBLESend < 1000)
         return;
 
     lastBLESend = millis();
-
-    // ---------------------------------------------
-    // CSVヘッダー送信
-    // ---------------------------------------------
 
     if (!bleHeaderSent)
     {
@@ -458,15 +374,7 @@ void BLE_sendGPS()
         return;
     }
 
-    // ---------------------------------------------
-    // CSV生成(SDログと共通の関数)
-    // ---------------------------------------------
-
     String csv = buildCsvRow();
-
-    // ---------------------------------------------
-    // BLE Notify送信
-    // ---------------------------------------------
 
     if (BLE_notifyText(csv))
     {
@@ -474,10 +382,6 @@ void BLE_sendGPS()
         Serial.print(csv);
     }
 }
-
-// =====================================================
-// SDカード情報
-// =====================================================
 
 void SD_about()
 {
@@ -512,16 +416,6 @@ void SD_about()
     Serial.println(" MB");
 }
 
-// =====================================================
-// 入力(MCP23017 GPA): 記録スイッチ / モード切替キー
-// -----------------------------------------------------
-//  GPA3 : 記録スイッチ(プルアップなし、HIGH = 記録)
-//  GPA0 : モード切替キー(プルアップ、押すとLOW)
-//         短押し = 次のモードへ
-//         長押し = 表示中モードのデータをリセット
-//                  (オドメータを0に / 軌跡を消去)
-// =====================================================
-
 #define MCP_PIN_MODE_KEY  0   // GPA0
 #define MCP_PIN_REC_SW    3   // GPA3
 
@@ -542,7 +436,6 @@ static bool   recSwitchOn = false;   // 記録スイッチ(チャタリング除
 static void UI_onShortPress();
 static void UI_onLongPress();
 
-// 20ms周期でGPAポートをまとめて読み、2回連続で同じ値のビットだけ確定する
 static void Input_poll()
 {
     static uint32_t lastPoll    = 0;
@@ -577,7 +470,6 @@ static void Input_poll()
     {
         keyDown = false;
 
-        // 長押しだった場合はモードを切り替えない
         if (!keyLongDone)
             UI_onShortPress();
     }
@@ -590,23 +482,6 @@ static void Input_poll()
     }
 }
 
-// =====================================================
-// SDカードログ記録(SD書き込みは別タスク)
-// -----------------------------------------------------
-//  メインタスク(loop)
-//    ・記録スイッチ監視、AHT21読み取り、CSV行生成、RAMバッファへの蓄積
-//    ・I2C(MCP23017/AHT21)とOLEDはここだけが触る
-//    ・1分ごと、またはスイッチOFF時に、バッファをキューでSDタスクへ渡す
-//  SDタスク
-//    ・SDカードへの書き込み(ファイル作成・追記・再マウント)だけを担当
-//    ・SDが遅くても、loop(GPS受信・BLE・OLED)は止まらない
-//
-//  ・MCP23017 GPA3 のスライドスイッチが HIGH の間だけ記録
-//  ・スイッチがOFFになったら、1分経過を待たず残りを即保存
-//  ・記録中は MCP23017 GPB1(9) のLEDを点灯
-//  ・記録を開始するたびに /log_0001.csv, /log_0002.csv ... を新規作成
-// =====================================================
-
 #define MCP_PIN_SD_LED  9   // GPB1 : SD記録中LED
 
 static const uint32_t SD_FREQ_HZ            = 400000;
@@ -618,13 +493,11 @@ static const uint32_t     SD_TASK_STACK    = 8192;
 static const UBaseType_t  SD_TASK_PRIORITY = 1;
 static const UBaseType_t  LOG_QUEUE_LEN    = 8;
 
-// ログCSVのヘッダー(GPS + AHT21の温湿度)
 static const char LOG_HEADER[] =
     "datetime,latitude,longitude,altitude,"
     "speed_kmh,course,satellites,"
     "temperature_c,humidity_pct\r\n";
 
-// メインタスク → SDタスクへの指示
 enum LogJobType : uint8_t
 {
     LOG_JOB_START,   // 新しいログファイルを作る
@@ -640,25 +513,17 @@ struct LogJob
 
 static QueueHandle_t logQueue = nullptr;
 
-// SDタスク → メインタスクへ(OLED表示・LED用)
 static volatile bool logSdError = false;
 
-// --- SDタスクだけが触る変数(setupで初期化した後) ---
 static bool   sdReady = false;   // SDカードが使える状態か
 static String logPath;           // 記録中のファイル名
 static String pendingData;       // まだ書けていないデータ(失敗時の再試行用)
 
-// --- メインタスクだけが触る変数 ---
 static bool     logSession  = false;   // 記録セッション中か
 static String   logBuffer;             // 1分間分のバッファ
 static uint32_t lastLogRow  = 0;
 static uint32_t lastFlush   = 0;
 
-// =====================================================
-// ここからSDタスク側
-// =====================================================
-
-// SDマウント(再マウント兼用)
 static bool SD_mount()
 {
     SD.end();
@@ -666,7 +531,6 @@ static bool SD_mount()
     return SD.begin(SD_CS, SPI, SD_FREQ_HZ);
 }
 
-// ログファイル準備(未マウントならマウント、未作成なら新規作成)
 static bool SDLog_prepareFile()
 {
     if (!sdReady)
@@ -677,7 +541,6 @@ static bool SDLog_prepareFile()
             return false;
     }
 
-    // 既にこのセッションのファイルがある
     if (logPath.length() > 0)
         return true;
 
@@ -713,8 +576,6 @@ static bool SDLog_prepareFile()
     return true;
 }
 
-// pendingData → SD追記
-// 失敗した場合はデータを残し、次の保存で再試行する
 static bool SDLog_writePending()
 {
     if (!SDLog_prepareFile())
@@ -744,7 +605,6 @@ static bool SDLog_writePending()
 
     f.close();
 
-    // 書けた分だけ除く
     pendingData.remove(0, written);
 
     if (written != len)
@@ -763,7 +623,6 @@ static bool SDLog_writePending()
     return true;
 }
 
-// SDタスク本体
 static void SDLog_task(void* arg)
 {
     LogJob job;
@@ -785,7 +644,6 @@ static void SDLog_task(void* arg)
             continue;
         }
 
-        // WRITE / STOP
         if (job.data)
         {
             if (pendingData.length() + job.data->length() <= LOG_BUFFER_MAX)
@@ -814,7 +672,6 @@ static void SDLog_task(void* arg)
     }
 }
 
-// キュー作成 + SDタスク起動(setupのSD初期化後に呼ぶ)
 static void SDLog_begin()
 {
     logQueue = xQueueCreate(LOG_QUEUE_LEN, sizeof(LogJob));
@@ -842,17 +699,6 @@ static void SDLog_begin()
         logQueue = nullptr;
     }
 }
-
-// =====================================================
-// ここからメインタスク側
-// =====================================================
-
-// -----------------------------------------------------
-// AHT21 温湿度
-// PTSolns_AHTxのブロッキングAPIで2秒周期に読む(1回あたり約100ms)
-// 連続測定による自己発熱を避けるため、1秒より長い間隔にしている
-// 初期化はsetupのaht.begin()で済んでいる前提
-// -----------------------------------------------------
 
 static const uint32_t AHT_INTERVAL_MS = 2000;
 
@@ -885,10 +731,6 @@ static void AHT_poll()
     }
 }
 
-// -----------------------------------------------------
-// SDタスクへ指示を送る
-// -----------------------------------------------------
-
 static bool SDLog_send(const LogJob& job, uint32_t waitMs)
 {
     if (!logQueue)
@@ -896,10 +738,6 @@ static bool SDLog_send(const LogJob& job, uint32_t waitMs)
 
     return xQueueSend(logQueue, &job, pdMS_TO_TICKS(waitMs)) == pdTRUE;
 }
-
-// -----------------------------------------------------
-// 記録開始(スイッチ OFF → ON)
-// -----------------------------------------------------
 
 static void SDLog_start()
 {
@@ -912,7 +750,6 @@ static void SDLog_start()
     lastLogRow = 0;
     lastFlush  = millis();
 
-    // 温湿度は直ちに測る
     ahtValid    = false;
     ahtLastRead = millis() - AHT_INTERVAL_MS;
 
@@ -928,12 +765,6 @@ static void SDLog_start()
         Serial.println("ログ記録開始失敗: SDタスクに指示を送れません");
     }
 }
-
-// -----------------------------------------------------
-// バッファをSDタスクへ渡す
-//   LOG_JOB_WRITE : 1分ごと(キューが詰まっていたら次の周期に回す)
-//   LOG_JOB_STOP  : 記録停止時(1分を待たず即保存)
-// -----------------------------------------------------
 
 static void SDLog_dispatch(LogJobType type)
 {
@@ -964,7 +795,6 @@ static void SDLog_dispatch(LogJobType type)
         {
             if (type == LOG_JOB_WRITE)
             {
-                // SDタスクが詰まっている: バッファに戻して次の周期で再送
                 logBuffer = std::move(*data);
             }
             else
@@ -979,10 +809,6 @@ static void SDLog_dispatch(LogJobType type)
     lastFlush = millis();
 }
 
-// -----------------------------------------------------
-// 記録停止(スイッチ ON → OFF)
-// -----------------------------------------------------
-
 static void SDLog_stop()
 {
     Serial.println("ログ記録停止: 残りのデータを保存します");
@@ -991,10 +817,6 @@ static void SDLog_stop()
 
     logSession = false;
 }
-
-// -----------------------------------------------------
-// 1秒ごとにGPS+温湿度の行をバッファへ追加
-// -----------------------------------------------------
 
 static void SDLog_collect()
 {
@@ -1024,10 +846,6 @@ static void SDLog_collect()
         logBuffer += row;
 }
 
-// -----------------------------------------------------
-// ログ記録の更新(loopから毎回呼ぶ)
-// -----------------------------------------------------
-
 void SDLog_update()
 {
     if (recSwitchOn && !logSession)
@@ -1045,7 +863,6 @@ void SDLog_update()
             SDLog_dispatch(LOG_JOB_WRITE);
     }
 
-    // SD記録中LED(変化したときだけI2Cへ書き込む)
     static bool ledOn = false;
 
     bool wantLed = logSession && !logSdError;
@@ -1056,10 +873,6 @@ void SDLog_update()
         mcp.digitalWrite(MCP_PIN_SD_LED, ledOn ? HIGH : LOW);
     }
 }
-
-// -----------------------------------------------------
-// OLED最下段に記録ステータスを表示
-// -----------------------------------------------------
 
 void SDLog_drawStatus()
 {
@@ -1090,16 +903,8 @@ void SDLog_drawStatus()
     }
 }
 
-// =====================================================
-// ナビゲーション(オドメータ・軌跡)と追加NMEA解析
-// -----------------------------------------------------
-//  pygps2とは別に、生のNMEA行から RMC(位置・速度・方位) と
-//  GSV(衛星情報) を数値で取り出し、各モードの画面で使う
-// =====================================================
-
 static const float MOVING_SPEED_KMH = 2.0f;   // これ未満は停止扱い(GPSのふらつき対策)
 
-// ---- 現在位置(RMCから) ----
 static bool     navValid       = false;
 static double   navLat         = 0;
 static double   navLon         = 0;
@@ -1113,7 +918,6 @@ static bool Nav_isFresh()
     return navValid && (millis() - navLastMs < 3000);
 }
 
-// 2点間の距離[m](短距離用の平面近似)
 static double Nav_distM(double lat1, double lon1, double lat2, double lon2)
 {
     double latm = (lat1 + lat2) * 0.5 * DEG_TO_RAD;
@@ -1123,13 +927,11 @@ static double Nav_distM(double lat1, double lon1, double lat2, double lon2)
     return sqrt(dx * dx + dy * dy);
 }
 
-// ---- オドメータ ----
 static double navPrevLat   = 0;
 static double navPrevLon   = 0;
 static bool   navPrevValid = false;
 static double odoMeters    = 0;
 
-// ---- 軌跡 ----
 #define TRACK_MAX 256
 
 struct TrackPt
@@ -1166,8 +968,6 @@ static void Track_add()
             return;
     }
 
-    // 満杯になったら1つおきに間引き、以降の間隔を2倍にする
-    // (長距離でも全体の軌跡を保てる)
     if (trackCount >= TRACK_MAX)
     {
         int w = 0;
@@ -1186,14 +986,12 @@ static void Track_add()
     trackPts[trackCount++] = p;
 }
 
-// 有効なRMCを受信するたびに呼ばれる
 static void Nav_onFix()
 {
     if (navPrevValid && navSpeedKmh >= MOVING_SPEED_KMH)
     {
         double d = Nav_distM(navPrevLat, navPrevLon, navLat, navLon);
 
-        // 測位の飛び対策
         if (d < 500.0)
             odoMeters += d;
     }
@@ -1205,7 +1003,6 @@ static void Nav_onFix()
     Track_add();
 }
 
-// ---- 衛星(GSVから) ----
 enum SatSys : uint8_t
 {
     SYS_GPS,
@@ -1281,161 +1078,82 @@ static void Sat_update(uint8_t sys, uint8_t prn, int elev, int azim, int snr)
     }
 }
 
-// ---- NMEA解析 ----
-
-static int Nmea_split(char* buf, char** f, int maxf)
+static void Nav_updateFromPygps2()
 {
-    int n = 0;
-
-    f[n++] = buf;
-
-    for (char* p = buf; *p && n < maxf; p++)
-    {
-        if (*p == ',')
-        {
-            *p     = '\0';
-            f[n++] = p + 1;
-        }
-    }
-
-    return n;
-}
-
-// ddmm.mmmm → 十進度
-static double Nmea_toDeg(const char* s, char hemi)
-{
-    double v   = atof(s);
-    int    deg = (int)(v / 100.0);
-    double d   = deg + (v - deg * 100.0) / 60.0;
-
-    if (hemi == 'S' || hemi == 'W')
-        d = -d;
-
-    return d;
-}
-
-static int Nmea_talkerToSys(const char* t)
-{
-    if (!strncmp(t, "GP", 2)) return SYS_GPS;
-    if (!strncmp(t, "GL", 2)) return SYS_GLONASS;
-    if (!strncmp(t, "GA", 2)) return SYS_GALILEO;
-    if (!strncmp(t, "GB", 2)) return SYS_BEIDOU;
-    if (!strncmp(t, "BD", 2)) return SYS_BEIDOU;
-    if (!strncmp(t, "GQ", 2)) return SYS_QZSS;
-
-    return -1;
-}
-
-// f[2]=status f[3]=lat f[4]=N/S f[5]=lon f[6]=E/W f[7]=speed(knots) f[8]=course
-static void Nmea_parseRMC(char** f, int n)
-{
-    if (n < 9)
-        return;
-
     navLastMs = millis();
 
-    bool valid = (f[2][0] == 'A') && f[3][0] && f[5][0];
-
-    if (!valid)
+    if (!gps.RMC || gps.RMC.status != "A")
     {
-        navValid     = false;
+        navValid = false;
         navPrevValid = false;
         return;
     }
 
-    navLat      = Nmea_toDeg(f[3], f[4][0]);
-    navLon      = Nmea_toDeg(f[5], f[6][0]);
-    navSpeedKmh = (float)(atof(f[7]) * 1.852);
+    double lat = gps.RMC.latitude.toDouble();
+    double lon = gps.RMC.longitude.toDouble();
+    float speedKmh = gps.RMC.speed_over_ground.toFloat() * 1.852f;
 
-    // 停止中のCOGは当てにならないので、動いているときだけ更新
-    if (f[8][0] && navSpeedKmh >= MOVING_SPEED_KMH)
+    if (!isfinite(lat) || !isfinite(lon) || !isfinite(speedKmh))
     {
-        navCourse      = (float)atof(f[8]);
+        navValid = false;
+        navPrevValid = false;
+        return;
+    }
+
+    navLat = lat;
+    navLon = lon;
+    navSpeedKmh = speedKmh;
+
+    if (gps.RMC.course_over_ground.length() > 0 &&
+        navSpeedKmh >= MOVING_SPEED_KMH)
+    {
+        navCourse = gps.RMC.course_over_ground.toFloat();
         navCourseValid = true;
     }
 
     navValid = true;
-
     Nav_onFix();
 }
 
-// f[1]=総メッセージ数 f[2]=番号 f[3]=可視衛星数
-// f[4..]= PRN,仰角,方位角,SNR ×4  (+ 末尾に信号ID が付く場合あり)
-static void Nmea_parseGSV(const char* talker, char** f, int n)
+static int Sat_typeToSys(const String& type)
 {
-    int sys = Nmea_talkerToSys(talker);
+    if (type == "GP") return SYS_GPS;
+    if (type == "GL") return SYS_GLONASS;
+    if (type == "GA") return SYS_GALILEO;
+    if (type == "GB" || type == "BD") return SYS_BEIDOU;
+    if (type == "GQ" || type == "QZS") return SYS_QZSS;
+    return -1;
+}
 
-    if (sys < 0 || n < 5)
+static void Sat_updateFromPygps2(const String& sentence)
+{
+    GSVSentence parsed = gps.parse_gsv(sentence);
+
+    if (!parsed || parsed.message_num != parsed.num_messages || !gps.GSV)
         return;
 
-    int end = n;
-
-    // 4の倍数+1個余っていたら、末尾は信号ID
-    if (((n - 4) % 4) == 1)
-        end = n - 1;
-
-    for (int i = 4; i < end; i += 4)
+    for (const SatelliteInfo& sat : gps.GSV.satellites_info)
     {
-        if (!f[i][0])
+        int sys = Sat_typeToSys(sat.type);
+        long prn = sat.prn.toInt();
+
+        if (sys < 0 || prn <= 0 || prn > 255)
             continue;
 
-        int prn  = atoi(f[i]);
-        int elev = (i + 1 < n && f[i + 1][0]) ? atoi(f[i + 1]) : -1;
-        int azim = (i + 2 < n && f[i + 2][0]) ? atoi(f[i + 2]) : -1;
-        int snr  = (i + 3 < n && f[i + 3][0]) ? atoi(f[i + 3]) : -1;
+        int elev = sat.elevation.length() ? sat.elevation.toInt() : -1;
+        int azim = sat.azimuth.length() ? sat.azimuth.toInt() : -1;
+        int snr = 0;
+
+        for (double value : sat.snr)
+        {
+            int current = (int)value;
+            if (current > snr)
+                snr = current;
+        }
 
         Sat_update((uint8_t)sys, (uint8_t)prn, elev, azim, snr);
     }
 }
-
-// loopで受信した1行ごとに呼ぶ
-static void Nmea_feed(const String& sentence)
-{
-    if (sentence.length() < 7 || sentence[0] != '$')
-        return;
-
-    char   buf[201];
-    size_t len = sentence.length();
-
-    if (len > 200)
-        len = 200;
-
-    memcpy(buf, sentence.c_str(), len);
-    buf[len] = '\0';
-
-    // チェックサム検証
-    char* star = strchr(buf, '*');
-
-    if (star)
-    {
-        uint8_t cs = 0;
-
-        for (char* p = buf + 1; p < star; p++)
-            cs ^= (uint8_t)*p;
-
-        if (cs != (uint8_t)strtoul(star + 1, nullptr, 16))
-            return;
-
-        *star = '\0';
-    }
-
-    char* f[32];
-    int   n = Nmea_split(buf + 1, f, 32);
-
-    // f[0] = "GNRMC" など(トーカー2文字 + 種別3文字)
-    if (strlen(f[0]) != 5)
-        return;
-
-    if (!strcmp(f[0] + 2, "RMC"))
-        Nmea_parseRMC(f, n);
-    else if (!strcmp(f[0] + 2, "GSV"))
-        Nmea_parseGSV(f[0], f, n);
-}
-
-// =====================================================
-// 画面描画(モード別)
-// 描画領域は y=0〜54。y=56 はSD記録ステータス/ページ表示
-// =====================================================
 
 static void UI_onShortPress()
 {
@@ -1450,7 +1168,6 @@ static void UI_onLongPress()
         Track_clear();
 }
 
-// 右下に「1/4」のようなページ表示
 static void UI_drawPageIndicator()
 {
     char buf[8];
@@ -1459,10 +1176,6 @@ static void UI_drawPageIndicator()
 
     mprint(104, 56, buf);
 }
-
-// ---------------------------------------------
-// モード1: GPS情報(従来の表示そのまま)
-// ---------------------------------------------
 
 static void UI_drawInfo()
 {
@@ -1478,9 +1191,8 @@ static void UI_drawInfo()
             } else if(gps.GSA.fix_select == "1"){
                 mprint(48, 0, "No Fix");
             }
-            
+
         };
-        // 緯度
         mprint(0, 8, "イド:");
 
         mprint(
@@ -1489,7 +1201,6 @@ static void UI_drawInfo()
             gps.RMC.latitude.substring(0, 13).c_str()
         );
 
-        // 経度
         mprint(0, 16, "ケイド:");
 
         mprint(
@@ -1498,7 +1209,6 @@ static void UI_drawInfo()
             gps.RMC.longitude.substring(0, 12).c_str()
         );
 
-        // 速度
         mprint(0, 24, "ソクド(km/h):");
 
         float kmh =
@@ -1508,7 +1218,6 @@ static void UI_drawInfo()
 
         mprint(56, 24, str_kmh.c_str());
 
-        // 方位
         mprint(0, 32, "ホウイ:");
 
         mprint(
@@ -1517,7 +1226,6 @@ static void UI_drawInfo()
             gps.RMC.course_over_ground.c_str()
         );
 
-        // 衛星数
         mprint(0, 40, "エイセイ:");
 
         std::string str =
@@ -1525,7 +1233,6 @@ static void UI_drawInfo()
 
         mprint(40, 40, str.c_str());
 
-        // 時刻
         if (gps.RMC.datetime_valid)
         {
             mprint(0, 48, "ジコク:");
@@ -1543,12 +1250,6 @@ static void UI_drawInfo()
     }
 }
 
-// ---------------------------------------------
-// モード2: コンパス・オドメータ・スピードメータ
-// コンパスは磁気センサーが無いため、GPSの進行方位(対地コース)を使う。
-// 進行方向が常に上になるよう方位盤を回転させる。
-// ---------------------------------------------
-
 static void UI_drawCompass()
 {
     static const char dirs[4] = { 'N', 'E', 'S', 'W' };
@@ -1562,10 +1263,8 @@ static void UI_drawCompass()
     bool  fresh   = Nav_isFresh();
     float heading = navCourseValid ? navCourse : 0.0f;
 
-    // 外周
     canvas.drawCircle(cx, cy, r, TFT_WHITE);
 
-    // 斜め方位の目盛
     for (int i = 1; i < 8; i += 2)
     {
         float a = (i * 45.0f - heading) * DEG_TO_RAD;
@@ -1579,7 +1278,6 @@ static void UI_drawCompass()
         );
     }
 
-    // N/E/S/W
     for (int i = 0; i < 4; i++)
     {
         float a = (i * 90.0f - heading) * DEG_TO_RAD;
@@ -1589,13 +1287,11 @@ static void UI_drawCompass()
         mputc(x - 2, y - 3, dirs[i]);
     }
 
-    // 進行方向マーク(固定)と中心点
     canvas.fillTriangle(cx - 3, 0, cx + 3, 0, cx, 5, TFT_WHITE);
     canvas.fillCircle(cx, cy, 1, TFT_WHITE);
 
     char buf[24];
 
-    // 速度
     mprint(56, 0, "ソクド(km/h)");
 
     if (fresh)
@@ -1616,7 +1312,6 @@ static void UI_drawCompass()
     canvas.print(buf);
     canvas.setTextSize(1);
 
-    // 方位
     mprint(56, 36, "ホウイ:");
 
     if (navCourseValid)
@@ -1633,7 +1328,6 @@ static void UI_drawCompass()
 
     mprint(84, 36, buf);
 
-    // オドメータ(走行距離)
     mprint(56, 45, "オド:");
 
     double km = odoMeters / 1000.0;
@@ -1645,11 +1339,6 @@ static void UI_drawCompass()
 
     mprint(76, 45, buf);
 }
-
-// ---------------------------------------------
-// モード3: 軌跡(北が上、線だけ)
-// □ = 出発点、● = 現在位置
-// ---------------------------------------------
 
 static bool Track_getPoint(int i, double& lat, double& lon)
 {
@@ -1672,7 +1361,6 @@ static bool Track_getPoint(int i, double& lat, double& lon)
 
 static void UI_drawTrack()
 {
-    // 北マーク
     mputc(122, 0, 'N');
 
     int total = trackCount + (Nav_isFresh() ? 1 : 0);
@@ -1690,7 +1378,6 @@ static void UI_drawTrack()
     const double kx = 111320.0 * cos(lat0 * DEG_TO_RAD);
     const double ky = 110574.0;
 
-    // 範囲を求める(出発点を原点とした平面座標[m])
     double minX = 1e18, maxX = -1e18, minY = 1e18, maxY = -1e18;
 
     for (int i = 0; i < total; i++)
@@ -1708,10 +1395,8 @@ static void UI_drawTrack()
         if (y > maxY) maxY = y;
     }
 
-    // 描画エリア(右上のNマークを避ける)
     const double AREA_L = 2, AREA_T = 2, AREA_W = 116, AREA_H = 50;
 
-    // 範囲が極端に小さいときに拡大しすぎない(最小30m)
     double spanX = fmax(maxX - minX, 30.0);
     double spanY = fmax(maxY - minY, 30.0);
 
@@ -1746,13 +1431,6 @@ static void UI_drawTrack()
     if (Nav_isFresh())
         canvas.fillCircle(px, py, 2, TFT_WHITE);
 }
-
-// ---------------------------------------------
-// モード4: 衛星スカイビュー
-// 中心=天頂、外周=仰角0°、上=北
-// 形で衛星系を区別: ●GPS ■GLONASS ▲Galileo ◆BeiDou ＋QZSS
-// 塗りつぶし=捕捉中、輪郭のみ=見えているが未捕捉
-// ---------------------------------------------
 
 static void Sky_drawMarker(int sys, int x, int y, bool tracked)
 {
@@ -1812,13 +1490,11 @@ static void UI_drawSky()
     const int cy = 30;
     const int R  = 23;
 
-    // 外周(仰角0°)・仰角45°・十字
     canvas.drawCircle(cx, cy, R, TFT_WHITE);
     canvas.drawCircle(cx, cy, R / 2, TFT_WHITE);
     canvas.drawFastHLine(cx - 2, cy, 5, TFT_WHITE);
     canvas.drawFastVLine(cx, cy - 2, 5, TFT_WHITE);
 
-    // 北
     mputc(cx - 2, 0, 'N');
 
     uint32_t now = millis();
@@ -1840,7 +1516,6 @@ static void UI_drawSky()
         if (trk)
             tracked[s.sys]++;
 
-        // 仰角・方位が不明な衛星は数だけ数える
         if (s.elev < 0 || s.elev > 90 || s.azim < 0)
             continue;
 
@@ -1853,7 +1528,6 @@ static void UI_drawSky()
         Sky_drawMarker(s.sys, x, y, trk);
     }
 
-    // 凡例: 衛星系ごとの 捕捉数/可視数
     char buf[16];
     int  row = 0;
     int  totalVisible = 0;
@@ -1879,7 +1553,6 @@ static void UI_drawSky()
         row++;
     }
 
-    // 合計
     mprint(62, 46, "エイセイ:");
 
     snprintf(buf, sizeof(buf), "%d/%d", totalTracked, totalVisible);
@@ -1887,7 +1560,6 @@ static void UI_drawSky()
     mprint(98, 46, buf);
 }
 
-// 現在のモードの画面を描く
 static void UI_drawScreen()
 {
     switch (uiMode)
@@ -1899,10 +1571,6 @@ static void UI_drawScreen()
     }
 }
 
-// =====================================================
-// setup
-// =====================================================
-
 void setup()
 {
     Serial.begin(115200);
@@ -1910,10 +1578,6 @@ void setup()
     delay(1000);
 
     Wire.begin(5, 6);
-
-    // ---------------------------------------------
-    // OLED初期化
-    // ---------------------------------------------
 
     Serial.println("LGFXを初期化中...");
 
@@ -1951,10 +1615,6 @@ void setup()
 
     canvas.pushSprite(0, 0);
 
-    // ---------------------------------------------
-    // MCP23017初期化
-    // ---------------------------------------------
-
     Serial.println("MCP23017を初期化中...");
 
     if (!mcp.begin_I2C(0x20, &Wire))
@@ -1970,14 +1630,11 @@ void setup()
         }
     }
 
-    // ボタン入力
     mcp.pinMode(MCP_PIN_MODE_KEY, INPUT_PULLUP);   // GPA0: モード切替キー
     mcp.pinMode(1, INPUT_PULLUP);
     mcp.pinMode(2, INPUT_PULLUP);
-    // 記録スイッチ(GPA3): プルアップなし
     mcp.pinMode(MCP_PIN_REC_SW, INPUT);
 
-    // LED出力
     mcp.pinMode(8, OUTPUT);
     mcp.pinMode(9, OUTPUT);
     mcp.pinMode(10, OUTPUT);
@@ -1985,10 +1642,6 @@ void setup()
     mcp.digitalWrite(8, LOW);
     mcp.digitalWrite(9, LOW);
     mcp.digitalWrite(10, LOW);
-
-    // ---------------------------------------------
-    // LSM6DSV16X初期化
-    // ---------------------------------------------
 
     Serial.println("LSM6DSV16Xを初期化中...");
 
@@ -2011,7 +1664,6 @@ void setup()
 
     lsm6ds.enableBlockDataUpdate();
 
-    // Accelerometer
     lsm6ds.setAccelDataRate(
         LSM6DSV16X_ODR_AT_7Hz5
     );
@@ -2020,7 +1672,6 @@ void setup()
         LSM6DSV16X_16g
     );
 
-    // Gyroscope
     lsm6ds.setGyroDataRate(
         LSM6DSV16X_ODR_AT_15Hz
     );
@@ -2043,10 +1694,6 @@ void setup()
         LSM6DSV16X_GY_ULTRA_LIGHT
     );
 
-    // ---------------------------------------------
-    // AHT21B初期化
-    // ---------------------------------------------
-
     Serial.println("AHT21Bを初期化中...");
 
     if (!aht.begin())
@@ -2058,10 +1705,6 @@ void setup()
             delay(100);
         }
     }
-
-    // ---------------------------------------------
-    // SDカード初期化
-    // ---------------------------------------------
 
     Serial.println("SDカードを初期化中...");
 
@@ -2088,19 +1731,10 @@ void setup()
         SD_about();
     }
 
-    // ---------------------------------------------
-    // SDログ用タスク起動
-    // ---------------------------------------------
-
     SDLog_begin();
-
-    // ---------------------------------------------
-    // GPS UART初期化
-    // ---------------------------------------------
 
     Serial.println("GPS UARTを初期化中...");
 
-    // SD書き込み中もGPSデータを取りこぼさないよう受信バッファを拡大
     gpsuart.setRxBufferSize(4096);
 
     gpsuart.begin(
@@ -2110,15 +1744,7 @@ void setup()
         TXPin
     );
 
-    // ---------------------------------------------
-    // BLE初期化
-    // ---------------------------------------------
-
     BLE_setup();
-
-    // ---------------------------------------------
-    // 完了
-    // ---------------------------------------------
 
     canvas.fillScreen(TFT_BLACK);
 
@@ -2133,15 +1759,8 @@ void setup()
     Serial.println("========================");
 }
 
-// =====================================================
-// loop
-// =====================================================
-
 void loop()
 {
-    // ---------------------------------------------
-    // GPS UART受信・解析
-    // ---------------------------------------------
 
     bool gpsReceiving = false;
 
@@ -2157,8 +1776,18 @@ void loop()
 
             if (line.length() > 0)
             {
-                Nmea_feed(line);
-                gps.analyze_sentence(line);
+                if (gps.analyze_sentence(line))
+                {
+                    if (line.length() >= 6)
+                    {
+                        String sentenceType = line.substring(3, 6);
+
+                        if (sentenceType == "RMC")
+                            Nav_updateFromPygps2();
+                        else if (sentenceType == "GSV")
+                            Sat_updateFromPygps2(line);
+                    }
+                }
             }
 
             line = "";
@@ -2169,33 +1798,16 @@ void loop()
         }
     }
 
-    // GPS受信LED
     mcp.digitalWrite(
         8,
         gpsReceiving ? HIGH : LOW
     );
 
-    // ---------------------------------------------
-    // BLE GPS送信
-    // ---------------------------------------------
-
     BLE_sendGPS();
-
-    // ---------------------------------------------
-    // 入力(記録スイッチ・モード切替キー)
-    // ---------------------------------------------
 
     Input_poll();
 
-    // ---------------------------------------------
-    // SDログ記録(バッファ・保存)
-    // ---------------------------------------------
-
     SDLog_update();
-
-    // ---------------------------------------------
-    // OLED更新周期
-    // ---------------------------------------------
 
     static uint32_t lastDisplay = 0;
 
@@ -2206,22 +1818,10 @@ void loop()
 
     canvas.fillScreen(TFT_BLACK);
 
-    // ---------------------------------------------
-    // 画面描画(モード別)
-    // ---------------------------------------------
-
     UI_drawScreen();
-
-    // ---------------------------------------------
-    // SD記録ステータス(OLED最下段)
-    // ---------------------------------------------
 
     SDLog_drawStatus();
     UI_drawPageIndicator();
-
-    // ---------------------------------------------
-    // OLED転送
-    // ---------------------------------------------
 
     canvas.pushSprite(0, 0);
 }
