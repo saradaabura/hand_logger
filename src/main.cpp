@@ -6,7 +6,6 @@
 #include "Bluetooth.h"
 #include "SDCard.h"
 #include "Display.h"
-#include <math.h>
 
 HardwareSerial gpsuart(1);
 
@@ -17,7 +16,6 @@ static const uint32_t GPSBaud = 115200;
 Adafruit_MCP23X17 mcp;
 
 SparkFun_LSM6DSV16X lsm6ds;
-
 sfe_lsm_data_t accelData;
 sfe_lsm_data_t gyroData;
 
@@ -40,28 +38,20 @@ static String buildGpsFields()
 {
     String datetime =
         gps.RMC.local_datetime;
-
     String latitude =
         gps.RMC.latitude;
-
     String longitude =
         gps.RMC.longitude;
-
     String altitude = gps.GGA
         ? String(gps.GGA.altitude)
         : "";
-
     float kmh =
         gps.RMC.speed_over_ground.toFloat() * 1.852;
-
     String speed = String(kmh, 2);
-
     String course =
         gps.RMC.course_over_ground;
-
     String satellites =
         String(gps.GSV.num_satellites);
-
     return datetime + "," +
            latitude + "," +
            longitude + "," +
@@ -75,13 +65,10 @@ static String buildGpsFields()
 #define MCP_PIN_REC_SW    3   // GPA3
 
 static const uint32_t KEY_LONG_PRESS_MS = 1500;
-
 static UiMode uiMode      = UI_MODE_INFO;
 static bool   recSwitchOn = false;   // 記録スイッチ(チャタリング除去後)
-
 static void UI_onShortPress();
 static void UI_onLongPress();
-
 static void Input_poll()
 {
     static uint32_t lastPoll    = 0;
@@ -93,19 +80,13 @@ static void Input_poll()
 
     if (millis() - lastPoll < 20)
         return;
-
     lastPoll = millis();
-
     uint8_t port  = mcp.readGPIOA();
     uint8_t agree = (uint8_t)~(port ^ prevPort);
-
     prevPort   = port;
     stableBits = (uint8_t)((stableBits & ~agree) | (port & agree));
-
     recSwitchOn = (stableBits >> MCP_PIN_REC_SW) & 1;
-
     bool pressed = !((stableBits >> MCP_PIN_MODE_KEY) & 1);
-
     if (pressed && !keyDown)
     {
         keyDown     = true;
@@ -115,11 +96,9 @@ static void Input_poll()
     else if (!pressed && keyDown)
     {
         keyDown = false;
-
         if (!keyLongDone)
             UI_onShortPress();
     }
-
     if (keyDown && !keyLongDone &&
         millis() - keyDownAt >= KEY_LONG_PRESS_MS)
     {
@@ -364,35 +343,25 @@ static void UI_onLongPress()
 void setup()
 {
     Serial.begin(115200);
-
     delay(1000);
-
     Wire.begin(5, 6);
-
     Serial.println("OLEDを初期化中...");
-
     if (!Display_begin())
     {
         Serial.println("OLED初期化失敗");
         while (1) delay(100);
     }
-
     Display_showMessage("OLED READY");
-
     Serial.println("MCP23017を初期化中...");
-
     if (!mcp.begin_I2C(0x20, &Wire))
     {
         Serial.println("MCP23017が見つかりませんでした。");
-
         Display_showMessage("MCP23017 init failed");
-
         while (1)
         {
             delay(100);
         }
     }
-
     mcp.pinMode(MCP_PIN_MODE_KEY, INPUT_PULLUP);   // GPA0: モード切替キー
     mcp.pinMode(1, INPUT_PULLUP);
     mcp.pinMode(2, INPUT_PULLUP);
@@ -407,56 +376,41 @@ void setup()
     mcp.digitalWrite(10, LOW);
 
     Serial.println("LSM6DSV16Xを初期化中...");
-
     if (!lsm6ds.begin(Wire, 0x6A))
     {
         Serial.println("初期化失敗");
-
         while (1)
         {
             delay(100);
         }
     }
-
     lsm6ds.deviceReset();
-
     while (!lsm6ds.getDeviceReset())
     {
         delay(1);
     }
-
     lsm6ds.enableBlockDataUpdate();
-
     lsm6ds.setAccelDataRate(
         LSM6DSV16X_ODR_AT_7Hz5
     );
-
     lsm6ds.setAccelFullScale(
         LSM6DSV16X_16g
     );
-
     lsm6ds.setGyroDataRate(
         LSM6DSV16X_ODR_AT_15Hz
     );
-
     lsm6ds.setGyroFullScale(
         LSM6DSV16X_2000dps
     );
-
     lsm6ds.enableFilterSettling();
-
     lsm6ds.enableAccelLP2Filter();
-
     lsm6ds.setAccelLP2Bandwidth(
         LSM6DSV16X_XL_STRONG
     );
-
     lsm6ds.enableGyroLP1Filter();
-
     lsm6ds.setGyroLP1Bandwidth(
         LSM6DSV16X_GY_ULTRA_LIGHT
     );
-
     if (!SDCard_begin(mcp))
     {
         while (1)
@@ -464,9 +418,7 @@ void setup()
     }
 
     Serial.println("GPS UARTを初期化中...");
-
     gpsuart.setRxBufferSize(4096);
-
     gpsuart.begin(
         GPSBaud,
         SERIAL_8N1,
@@ -491,13 +443,10 @@ void loop()
     while (gpsuart.available())
     {
         char c = (char)gpsuart.read();
-
         gpsReceiving = true;
-
         if (c == '\n')
         {
             line.trim();
-
             if (line.length() > 0)
             {
                 if (gps.analyze_sentence(line))
@@ -505,11 +454,9 @@ void loop()
                     gpsValid = static_cast<bool>(gps.RMC);
                     if (gpsValid)
                         gpsFields = buildGpsFields();
-
                     if (line.length() >= 6)
                     {
                         String sentenceType = line.substring(3, 6);
-
                         if (sentenceType == "RMC")
                             Nav_updateFromPygps2();
                         else if (sentenceType == "GSV")
@@ -526,24 +473,15 @@ void loop()
         }
     }
 
-    mcp.digitalWrite(
-        8,
-        gpsReceiving ? HIGH : LOW
-    );
-
+    mcp.digitalWrite(8, gpsReceiving ? HIGH : LOW);
     Bluetooth_update(gpsValid, gpsFields);
-
     Input_poll();
-
     SDCard_update(recSwitchOn, gpsValid, gpsFields);
 
     static uint32_t lastDisplay = 0;
-
     if (millis() - lastDisplay < 250)
         return;
-
     lastDisplay = millis();
-
     DisplayData screen;
     screen.mode = uiMode;
     screen.rmcAvailable = static_cast<bool>(gps.RMC);
