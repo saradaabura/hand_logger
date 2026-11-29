@@ -304,10 +304,10 @@ void loop()
         // 速度
         mprint(0, 16, "ソクド(km/h):");
 
-        int kmh = gps.RMC.speed_over_ground.toFloat() * 1.852;
+        float kmh = gps.RMC.speed_over_ground.toFloat() * 1.852;
 
-        String str_kmh = String(kmh);
-        mprint(80, 16, str_kmh.c_str());
+        String str_kmh = String(kmh, 1);
+        mprint(56, 16, str_kmh.c_str());
 
         // 方位
         mprint(0, 24, "ホウイ:");
