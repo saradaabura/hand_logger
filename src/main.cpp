@@ -6,6 +6,8 @@
 #include "Bluetooth.h"
 #include "SDCard.h"
 #include "Display.h"
+#include "WiFi_traccar.h"
+#include "config.h"
 
 HardwareSerial gpsuart(1);
 
@@ -426,6 +428,15 @@ void setup()
         TXPin
     );
 
+    Serial.println("Wi-Fi機能(Traccar機能)を初期化中...");
+    TraccarConfig tc;
+    tc.ssid      = WIFI_SSID;
+    tc.password  = WIFI_PASSWORD;
+    tc.serverUrl = SERVER_URL;   // TraccarのOsmAndポート
+    tc.deviceId  = DEVICE_ID;
+    WiFiTraccar_begin(tc);
+
+
     Bluetooth_begin();
 
     Display_showMessage("ALL OK");
@@ -477,6 +488,16 @@ void loop()
     Bluetooth_update(gpsValid, gpsFields);
     Input_poll();
     SDCard_update(recSwitchOn, gpsValid, gpsFields);
+
+    static uint32_t lastTraccar = 0;
+    if (Nav_isFresh() && millis() - lastTraccar >= 5000) {
+        lastTraccar = millis();
+        TraccarPosition p;
+        p.lat = navLat;  p.lon = navLon;  p.speedKmh = navSpeedKmh;
+        if (navCourseValid) p.bearing = navCourse;
+        p.addInt("satellites", gps.GSV.num_satellites);   // 任意の項目
+        WiFiTraccar_send(p);                               // キューに積むだけで即戻る
+    }
 
     static uint32_t lastDisplay = 0;
     if (millis() - lastDisplay < 250)
