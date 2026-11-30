@@ -490,10 +490,13 @@ void loop()
     SDCard_update(recSwitchOn, gpsValid, gpsFields);
 
     static uint32_t lastTraccar = 0;
-    if (Nav_isFresh() && millis() - lastTraccar >= 5000) {
+    if (Nav_isFresh() && millis() - lastTraccar >= 10000) {
         lastTraccar = millis();
         TraccarPosition p;
         p.lat = navLat;  p.lon = navLon;  p.speedKmh = navSpeedKmh;
+        p.altitude = gps.GGA.altitude.toFloat();
+        p.hdop = gps.GGA.hdop.toFloat();
+        p.accuracy = gps.GST.rms.toFloat();
         if (navCourseValid) p.bearing = navCourse;
         p.addInt("satellites", gps.GSV.num_satellites);   // 任意の項目
         WiFiTraccar_send(p);                               // キューに積むだけで即戻る
