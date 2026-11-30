@@ -419,6 +419,7 @@ void Display_draw(const DisplayData& data)
     }
 
     mprint(0, 56, data.statusText.c_str());
+    mprint(72, 56, data.wifistatusText.c_str());
     UI_drawPageIndicator(data);
     canvas.pushSprite(0, 0);
 }

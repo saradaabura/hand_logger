@@ -531,6 +531,7 @@ void loop()
     screen.satellites = sats;
     screen.satelliteCount = MAX_SATS;
     screen.statusText = SDCard_statusText();
-
+    String traccar_status = traccarStateText(WiFiTraccar_getStatus());
+    screen.wifistatusText = traccar_status;
     Display_draw(screen);
 }

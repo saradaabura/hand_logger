@@ -402,6 +402,27 @@ static void traccarTask(void* arg)
     }
 }
 
+const char* traccarStateText(const TraccarStatus& s)
+{
+    if (!s.wifiConnected)
+        return "Wi-Fi未接続";
+
+    // 0 は「まだ送っていない」か「設定エラー(HTTPSに証明書指定なし)」
+    if (s.lastHttpCode == 0)
+        return (s.failed > 0) ? "設定エラー" : "送信待ち";
+
+    if (s.lastHttpCode >= 200 && s.lastHttpCode < 300)
+        return "送信OK";
+
+    if (s.lastHttpCode < 0)
+        return "通信エラー";        // サーバーに届かない
+
+    if (s.lastHttpCode >= 500)
+        return "サーバーエラー";    // 再送中
+
+    return "拒否された";            // 400: パラメータ不正 / 404: 未登録の端末 など
+}
+
 // =====================================================
 // 公開API
 // =====================================================

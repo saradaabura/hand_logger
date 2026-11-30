@@ -67,6 +67,7 @@ struct DisplayData
     int satelliteCount = 0;
 
     String statusText;
+    String wifistatusText;
 };
 
 bool Display_begin();

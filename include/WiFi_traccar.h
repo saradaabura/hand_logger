@@ -171,6 +171,8 @@ struct TraccarStatus
     int      lastHttpCode;   // 直近のHTTPステータス(負の値は通信エラー)
 };
 
+const char* traccarStateText(const TraccarStatus& s);
+
 // ---------------------------------------------
 // API
 // ---------------------------------------------
