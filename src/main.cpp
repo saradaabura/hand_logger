@@ -66,8 +66,8 @@ static String buildGpsFields()
 }
 
 #define MCP_PIN_SELECT_KEY 0   // GPA0 / SW1
-#define MCP_PIN_UP_KEY     1   // GPA1 / SW2
-#define MCP_PIN_DOWN_KEY   2   // GPA2 / SW3
+#define MCP_PIN_UP_KEY     2   // GPA1 / SW2
+#define MCP_PIN_DOWN_KEY   1   // GPA2 / SW3
 #define MCP_PIN_REC_SW     3   // GPA3 / SW5
 
 static const uint32_t KEY_LONG_PRESS_MS = 1500;

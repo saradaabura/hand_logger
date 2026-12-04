@@ -24,11 +24,11 @@ static AppSettings editBackup;
 
 static const char* labels[MENU_COUNT] =
 {
-    "ログ間隔",
-    "SD保存間隔",
+    "ログ(s)",
+    "SD保存(s)",
     "Wi-Fi",
     "Bluetooth",
-    "Traccar間隔"
+    "Traccar(s)"
 };
 
 static void applySettings()
