@@ -434,7 +434,7 @@ void Display_drawConfigMenu(const char* const* labels,
     if (!displayReady) return;
 
     canvas.fillScreen(TFT_BLACK);
-    mprint(0, 0, editing ? "CONFIG EDIT" : "CONFIG MENU");
+    mprint(0, 0, editing ? "設定編集" : "設定メニュー");
 
     // 4行だけ表示し、選択位置に合わせてスクロールする。
     uint8_t start = (selected >= 4) ? (selected - 3) : 0;
