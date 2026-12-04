@@ -423,3 +423,35 @@ void Display_draw(const DisplayData& data)
     UI_drawPageIndicator(data);
     canvas.pushSprite(0, 0);
 }
+
+
+void Display_drawConfigMenu(const char* const* labels,
+                            const char* const* values,
+                            uint8_t count,
+                            uint8_t selected,
+                            bool editing)
+{
+    if (!displayReady) return;
+
+    canvas.fillScreen(TFT_BLACK);
+    mprint(0, 0, editing ? "CONFIG EDIT" : "CONFIG MENU");
+
+    // 4行だけ表示し、選択位置に合わせてスクロールする。
+    uint8_t start = (selected >= 4) ? (selected - 3) : 0;
+
+    for (uint8_t row = 0; row < 4; ++row)
+    {
+        uint8_t index = start + row;
+        if (index >= count) break;
+
+        uint8_t y = 12 + row * 11;
+        if (index == selected)
+            mprint(0, y, editing ? "*" : ">");
+
+        mprint(9, y, labels[index]);
+        mprint(88, y, values[index]);
+    }
+
+    mprint(0, 57, editing ? "S1:OK S2/3:CHANGE" : "S1:EDIT S2/3:MOVE");
+    canvas.pushSprite(0, 0);
+}

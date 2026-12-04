@@ -16,9 +16,8 @@ static NimBLECharacteristic* bleTX = nullptr;
 
 static volatile bool bleSubscribed = false;
 
-static bool bleHeaderSent = false;
-
-static uint32_t lastBLESend = 0;
+static bool bleInitialized = false;
+static bool bleEnabled = false;
 
 class BLECallbacks : public NimBLECharacteristicCallbacks
 {
@@ -38,50 +37,18 @@ class BLECallbacks : public NimBLECharacteristicCallbacks
     }
 };
 
-static bool BLE_notifyText(const String& text)
-{
-    if (!bleTX || !bleSubscribed)
-        return false;
-
-    const uint8_t* data =
-        reinterpret_cast<const uint8_t*>(text.c_str());
-
-    size_t length = text.length();
-
-    size_t offset = 0;
-
-    while (offset < length)
-    {
-        size_t remaining = length - offset;
-
-        size_t chunkSize =
-            (remaining > 20) ? 20 : remaining;
-
-        bool result = bleTX->notify(
-            data + offset,
-            chunkSize
-        );
-
-        if (!result)
-        {
-            Serial.println("BLE Notify Failed");
-            return false;
-        }
-
-        offset += chunkSize;
-
-        delay(10);
-    }
-
-    return true;
-}
-
 void Bluetooth_begin()
 {
+    if (bleInitialized) return;
+
     Serial.println();
     Serial.println("===== BLE INITIALIZATION =====");
 
-    NimBLEDevice::init("GPS-LOGGER");
+    if (!NimBLEDevice::init("GPS-LOGGER"))
+    {
+        Serial.println("BLE init failed");
+        return;
+    }
 
     NimBLEDevice::setMTU(185);
 
@@ -132,6 +99,8 @@ void Bluetooth_begin()
     );
 
     bool advOK = advertising->start();
+    bleInitialized = true;
+    bleEnabled = true;
 
     Serial.printf(
         "Advertising: %s\n",
@@ -146,43 +115,69 @@ void Bluetooth_begin()
     Serial.println("==============================");
 }
 
-static const char CSV_HEADER[] =
-    "datetime,latitude,longitude,altitude,"
-    "speed_kmh,course,satellites\r\n";
-
-void Bluetooth_update(bool gpsValid, const String& gpsFields)
+void Bluetooth_sendNMEA(const String& sentence)
 {
-    if (bleServer == nullptr ||
-        bleServer->getConnectedCount() == 0 ||
-        !bleSubscribed)
+    if (!bleEnabled || !bleInitialized ||
+        bleServer == nullptr || bleTX == nullptr ||
+        bleServer->getConnectedCount() == 0 || !bleSubscribed)
+        return;
+
+    if (sentence.length() == 0)
+        return;
+
+    // MTU 185なら通常のNMEAセンテンス(約80文字)は1回のNotifyで送れる。
+    size_t maxChunk = (size_t)NimBLEDevice::getMTU();
+    if (maxChunk > 3) maxChunk -= 3;
+    else maxChunk = 20;
+
+    const uint8_t* data = reinterpret_cast<const uint8_t*>(sentence.c_str());
+    size_t length = sentence.length();
+    size_t offset = 0;
+
+    while (offset < length)
     {
-        bleHeaderSent = false;
-        return;
-    }
+        size_t chunk = length - offset;
+        if (chunk > maxChunk) chunk = maxChunk;
 
-    if (!gpsValid)
-        return;
-
-    if (millis() - lastBLESend < 1000)
-        return;
-
-    lastBLESend = millis();
-
-    if (!bleHeaderSent)
-    {
-        if (BLE_notifyText(String(CSV_HEADER)))
+        if (!bleTX->notify(data + offset, chunk))
         {
-            bleHeaderSent = true;
-            Serial.println("BLE CSV Header Sent");
+            Serial.println("BLE NMEA Notify Failed");
+            return;
         }
+
+        offset += chunk;
+        if (offset < length)
+            delay(2);
+    }
+}
+
+void Bluetooth_setEnabled(bool enabled)
+{
+    if (enabled)
+    {
+        if (!bleInitialized)
+            Bluetooth_begin();
         return;
     }
 
-    String csv = gpsFields + "\r\n";
-
-    if (BLE_notifyText(csv))
+    if (bleInitialized && NimBLEDevice::isInitialized())
     {
-        Serial.print("BLE TX: ");
-        Serial.print(csv);
+        NimBLEAdvertising* advertising = NimBLEDevice::getAdvertising();
+        if (advertising)
+            advertising->stop();
+
+        // BLEホストを停止する。再度ONにするとBluetooth_begin()で再初期化する。
+        NimBLEDevice::deinit(true);
     }
+
+    bleServer = nullptr;
+    bleTX = nullptr;
+    bleSubscribed = false;
+    bleInitialized = false;
+    bleEnabled = false;
+}
+
+bool Bluetooth_isEnabled()
+{
+    return bleEnabled;
 }

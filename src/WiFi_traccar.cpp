@@ -19,6 +19,7 @@ static QueueHandle_t sendQueue = nullptr;       // 要素は String*(送信す�
 static TaskHandle_t  traccarTaskHandle = nullptr;
 
 static volatile bool     wifiUp       = false;
+static volatile bool     wifiEnabled  = true;
 static volatile uint32_t statSent     = 0;
 static volatile uint32_t statFailed   = 0;
 static volatile uint32_t statDropped  = 0;
@@ -295,28 +296,62 @@ static int httpSend(const String& query)
 
 static void traccarTask(void* arg)
 {
-    String*  current     = nullptr;   // 送信中・再送待ちのクエリ
+    String*  current     = nullptr;
     uint32_t backoffMs   = 2000;
     uint32_t lastBeginMs = 0;
     bool     wasUp       = false;
-
-    WiFi.persistent(false);
-    WiFi.mode(WIFI_STA);
-    WiFi.setAutoReconnect(true);
-    WiFi.begin(cfg.ssid.c_str(), cfg.password.c_str());
-
-    lastBeginMs = millis();
-
-    Serial.printf("Traccar: Wi-Fi接続開始 (%s)\n", cfg.ssid.c_str());
+    bool     radioStarted = false;
 
     for (;;)
     {
+        // OFF中は無線を停止し、送信待ちデータを破棄する。
+        if (!wifiEnabled)
+        {
+            if (current)
+            {
+                delete current;
+                current = nullptr;
+            }
+
+            String* queued = nullptr;
+            while (sendQueue && xQueueReceive(sendQueue, &queued, 0) == pdTRUE)
+            {
+                delete queued;
+                queued = nullptr;
+            }
+
+            if (radioStarted)
+            {
+                WiFi.disconnect(true, false);
+                WiFi.mode(WIFI_OFF);
+                radioStarted = false;
+            }
+
+            wasUp = false;
+            wifiUp = false;
+            vTaskDelay(pdMS_TO_TICKS(200));
+            continue;
+        }
+
+        // ONに切り替わったタイミングでWi-Fiを起動する。
+        if (!radioStarted)
+        {
+            WiFi.persistent(false);
+            WiFi.mode(WIFI_STA);
+            WiFi.setAutoReconnect(true);
+            WiFi.begin(cfg.ssid.c_str(), cfg.password.c_str());
+
+            lastBeginMs = millis();
+            radioStarted = true;
+            Serial.printf("Traccar: Wi-Fi接続開始 (%s)\n", cfg.ssid.c_str());
+        }
+
         // ---- Wi-Fi接続の維持 ----
         if (WiFi.status() != WL_CONNECTED)
         {
             if (wasUp)
             {
-                wasUp  = false;
+                wasUp = false;
                 wifiUp = false;
                 Serial.println("Traccar: Wi-Fi切断");
             }
@@ -324,10 +359,8 @@ static void traccarTask(void* arg)
             if (millis() - lastBeginMs >= cfg.wifiRetryMs)
             {
                 Serial.println("Traccar: Wi-Fi再接続");
-
                 WiFi.disconnect(false);
                 WiFi.begin(cfg.ssid.c_str(), cfg.password.c_str());
-
                 lastBeginMs = millis();
             }
 
@@ -337,7 +370,7 @@ static void traccarTask(void* arg)
 
         if (!wasUp)
         {
-            wasUp  = true;
+            wasUp = true;
             wifiUp = true;
             backoffMs = 2000;
 
@@ -360,20 +393,17 @@ static void traccarTask(void* arg)
 
         // ---- 送信 ----
         int code = httpSend(*current);
-
         statLastCode = code;
 
         if (code >= 200 && code < 300)
         {
             statSent++;
-
             delete current;
-            current   = nullptr;
+            current = nullptr;
             backoffMs = 2000;
         }
         else if (code < 0 || code >= 500)
         {
-            // 通信エラー・サーバー側の一時的な不調 → 同じものを後で再送
             statFailed++;
 
             if (code < 0)
@@ -384,18 +414,17 @@ static void traccarTask(void* arg)
                 Serial.printf("Traccar: サーバーエラー HTTP %d (%lu ms後に再送)\n",
                               code, (unsigned long)backoffMs);
 
-            vTaskDelay(pdMS_TO_TICKS(backoffMs));
+            uint32_t waitStarted = millis();
+            while (wifiEnabled && millis() - waitStarted < backoffMs)
+                vTaskDelay(pdMS_TO_TICKS(200));
 
             if (backoffMs < 60000)
                 backoffMs *= 2;
         }
         else
         {
-            // 拒否された(400: パラメータ不正、404: 未登録の端末 など) → 捨てる
             statFailed++;
-
             Serial.printf("Traccar: HTTP %d で拒否されたため破棄します\n", code);
-
             delete current;
             current = nullptr;
         }
@@ -404,6 +433,9 @@ static void traccarTask(void* arg)
 
 const char* traccarStateText(const TraccarStatus& s)
 {
+    if (!wifiEnabled)
+        return "Wi-Fi OFF";
+
     if (!s.wifiConnected)
         return "Wi-Fi未接続";
 
@@ -478,7 +510,7 @@ bool WiFiTraccar_begin(const TraccarConfig& config)
 
 bool WiFiTraccar_send(const TraccarPosition& position)
 {
-    if (!sendQueue)
+    if (!wifiEnabled || !sendQueue)
         return false;
 
     String* q = new (std::nothrow) String();
@@ -533,14 +565,24 @@ bool WiFiTraccar_send(double lat, double lon,
 
 bool WiFiTraccar_isConnected()
 {
-    return wifiUp;
+    return wifiEnabled && wifiUp;
+}
+
+void WiFiTraccar_setEnabled(bool enabled)
+{
+    wifiEnabled = enabled;
+}
+
+bool WiFiTraccar_isEnabled()
+{
+    return wifiEnabled;
 }
 
 TraccarStatus WiFiTraccar_getStatus()
 {
     TraccarStatus s;
 
-    s.wifiConnected = wifiUp;
+    s.wifiConnected = wifiEnabled && wifiUp;
     s.queued        = sendQueue ? (uint32_t)uxQueueMessagesWaiting(sendQueue) : 0;
     s.sent          = statSent;
     s.failed        = statFailed;

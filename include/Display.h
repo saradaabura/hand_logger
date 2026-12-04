@@ -74,3 +74,11 @@ struct DisplayData
 bool Display_begin();
 void Display_showMessage(const char* line1, const char* line2 = nullptr);
 void Display_draw(const DisplayData& data);
+
+
+// コンフィグメニュー用描画
+void Display_drawConfigMenu(const char* const* labels,
+                            const char* const* values,
+                            uint8_t count,
+                            uint8_t selected,
+                            bool editing);

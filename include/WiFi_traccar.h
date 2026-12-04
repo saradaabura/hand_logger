@@ -210,3 +210,6 @@ inline uint32_t Traccar_epochFromUtc(int year, int month, int day,
 
     return (uint32_t)(days * 86400L + hour * 3600L + minute * 60L + second);
 }
+// Wi-Fi/Traccar送信タスクを実行中に有効・無効化する。
+void WiFiTraccar_setEnabled(bool enabled);
+bool WiFiTraccar_isEnabled();

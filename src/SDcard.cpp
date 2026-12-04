@@ -1,4 +1,4 @@
-#include "SDCard.h"
+#include "SDcard.h"
 
 #include <SPI.h>
 #include <SD.h>
@@ -89,8 +89,8 @@ bool SDCard_begin(Adafruit_MCP23X17& mcp)
 
 #define MCP_PIN_SD_LED  9   // GPB1 : SD記録中LED
 
-static const uint32_t LOG_ROW_INTERVAL_MS   = 1000;    // RAMバッファへ積む周期
-static const uint32_t LOG_FLUSH_INTERVAL_MS = 60000;   // SDへ保存する周期
+static uint32_t logRowIntervalMs   = 1000;   // RAMバッファへ積む周期
+static uint32_t logFlushIntervalMs = 60000;  // SDへ保存する周期(30000 / 60000)
 static const size_t   LOG_BUFFER_MAX        = 16384;   // SD異常時にRAMを使い切らないための上限
 
 static const uint32_t     SD_TASK_STACK    = 8192;
@@ -423,7 +423,7 @@ static void SDLog_stop()
 
 static void SDLog_collect(bool gpsValid, const String& gpsFields)
 {
-    if (millis() - lastLogRow < LOG_ROW_INTERVAL_MS)
+    if (millis() - lastLogRow < logRowIntervalMs)
         return;
 
     if (!gpsValid)
@@ -462,7 +462,7 @@ void SDCard_update(bool recordSwitchOn, bool gpsValid, const String& gpsFields)
 
         SDLog_collect(gpsValid, gpsFields);
 
-        if (millis() - lastFlush >= LOG_FLUSH_INTERVAL_MS)
+        if (millis() - lastFlush >= logFlushIntervalMs)
             SDLog_dispatch(LOG_JOB_WRITE);
     }
 
@@ -488,12 +488,34 @@ String SDCard_statusText()
 
     uint32_t elapsed = millis() - lastFlush;
     uint32_t remain =
-        (elapsed >= LOG_FLUSH_INTERVAL_MS)
+        (elapsed >= logFlushIntervalMs)
             ? 0
-            : (LOG_FLUSH_INTERVAL_MS - elapsed + 999) / 1000;
+            : (logFlushIntervalMs - elapsed + 999) / 1000;
 
     char buf[40];
     snprintf(buf, sizeof(buf), "記録中:保存まで%us", (unsigned)remain);
     return String(buf);
 }
 
+
+
+void SDCard_setIntervals(uint32_t rowIntervalMs, uint32_t flushIntervalMs)
+{
+    // UIからの設定値を再チェックし、不正値を受け付けない。
+    switch (rowIntervalMs)
+    {
+        case 1000:
+        case 2000:
+        case 5000:
+        case 10000:
+        case 30000:
+            logRowIntervalMs = rowIntervalMs;
+            break;
+        default:
+            logRowIntervalMs = 1000;
+            break;
+    }
+
+    // SD書き込み間隔はユーザー指定どおり30秒/60秒のみ。
+    logFlushIntervalMs = (flushIntervalMs == 30000) ? 30000 : 60000;
+}

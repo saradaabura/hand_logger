@@ -3,11 +3,13 @@
 #include <Adafruit_MCP23X17.h>
 #include <SparkFun_LSM6DSV16X.h>
 #include <pygps2.h>
-#include "Bluetooth.h"
-#include "SDCard.h"
+#include "bluetooth.h"
+#include "SDcard.h"
 #include "Display.h"
 #include "WiFi_traccar.h"
 #include "config.h"
+#include "AppSettings.h"
+#include "ConfigMenu.h"
 
 HardwareSerial gpsuart(1);
 
@@ -63,49 +65,80 @@ static String buildGpsFields()
            satellites;
 }
 
-#define MCP_PIN_MODE_KEY  0   // GPA0
-#define MCP_PIN_REC_SW    3   // GPA3
+#define MCP_PIN_SELECT_KEY 0   // GPA0 / SW1
+#define MCP_PIN_UP_KEY     1   // GPA1 / SW2
+#define MCP_PIN_DOWN_KEY   2   // GPA2 / SW3
+#define MCP_PIN_REC_SW     3   // GPA3 / SW5
 
 static const uint32_t KEY_LONG_PRESS_MS = 1500;
 static UiMode uiMode      = UI_MODE_INFO;
 static bool   recSwitchOn = false;   // 記録スイッチ(チャタリング除去後)
-static void UI_onShortPress();
-static void UI_onLongPress();
+
 static void Input_poll()
 {
-    static uint32_t lastPoll    = 0;
-    static uint8_t  prevPort    = (1 << MCP_PIN_MODE_KEY);
-    static uint8_t  stableBits  = (1 << MCP_PIN_MODE_KEY);   // キーは離している状態から開始
-    static bool     keyDown     = false;
-    static bool     keyLongDone = false;
-    static uint32_t keyDownAt   = 0;
+    static uint32_t lastPoll = 0;
+    static uint8_t prevPort = 0x07;   // GPA0〜GPA2はINPUT_PULLUP
+    static uint8_t stableBits = 0x07;
+
+    static bool selectDown = false;
+    static bool selectLongDone = false;
+    static uint32_t selectDownAt = 0;
+    static bool upWasPressed = false;
+    static bool downWasPressed = false;
 
     if (millis() - lastPoll < 20)
         return;
     lastPoll = millis();
-    uint8_t port  = mcp.readGPIOA();
+
+    uint8_t port = mcp.readGPIOA();
     uint8_t agree = (uint8_t)~(port ^ prevPort);
-    prevPort   = port;
+    prevPort = port;
     stableBits = (uint8_t)((stableBits & ~agree) | (port & agree));
+
     recSwitchOn = (stableBits >> MCP_PIN_REC_SW) & 1;
-    bool pressed = !((stableBits >> MCP_PIN_MODE_KEY) & 1);
-    if (pressed && !keyDown)
+
+    const bool selectPressed = !(stableBits & (1 << MCP_PIN_SELECT_KEY));
+    const bool upPressed = !(stableBits & (1 << MCP_PIN_UP_KEY));
+    const bool downPressed = !(stableBits & (1 << MCP_PIN_DOWN_KEY));
+
+    // SW2: 上 / SW3: 下。メニュー表示中だけ有効。
+    if (ConfigMenu_isOpen())
     {
-        keyDown     = true;
-        keyLongDone = false;
-        keyDownAt   = millis();
+        if (upPressed && !upWasPressed)
+            ConfigMenu_move(-1);
+        if (downPressed && !downWasPressed)
+            ConfigMenu_move(1);
     }
-    else if (!pressed && keyDown)
+    upWasPressed = upPressed;
+    downWasPressed = downPressed;
+
+    // SW1: 短押しはページ切替または決定、長押しはメニュー開閉/戻る。
+    if (selectPressed && !selectDown)
     {
-        keyDown = false;
-        if (!keyLongDone)
-            UI_onShortPress();
+        selectDown = true;
+        selectLongDone = false;
+        selectDownAt = millis();
     }
-    if (keyDown && !keyLongDone &&
-        millis() - keyDownAt >= KEY_LONG_PRESS_MS)
+    else if (!selectPressed && selectDown)
     {
-        keyLongDone = true;
-        UI_onLongPress();
+        selectDown = false;
+        if (!selectLongDone)
+        {
+            if (ConfigMenu_isOpen())
+                ConfigMenu_select();
+            else
+                uiMode = (UiMode)((uiMode + 1) % UI_MODE_COUNT);
+        }
+    }
+
+    if (selectDown && !selectLongDone &&
+        millis() - selectDownAt >= KEY_LONG_PRESS_MS)
+    {
+        selectLongDone = true;
+        if (ConfigMenu_isOpen())
+            ConfigMenu_back();
+        else
+            ConfigMenu_open();
     }
 }
 
@@ -329,23 +362,14 @@ static void Sat_updateFromPygps2(const String& sentence)
     }
 }
 
-static void UI_onShortPress()
-{
-    uiMode = (UiMode)((uiMode + 1) % UI_MODE_COUNT);
-}
-
-static void UI_onLongPress()
-{
-    if (uiMode == UI_MODE_COMPASS)
-        odoMeters = 0;
-    else if (uiMode == UI_MODE_TRACK)
-        Track_clear();
-}
-
 void setup()
 {
     Serial.begin(115200);
     delay(1000);
+
+    Settings_begin();
+    ConfigMenu_begin();
+
     Wire.begin(5, 6);
     Serial.println("OLEDを初期化中...");
     if (!Display_begin())
@@ -364,9 +388,9 @@ void setup()
             delay(100);
         }
     }
-    mcp.pinMode(MCP_PIN_MODE_KEY, INPUT_PULLUP);   // GPA0: モード切替キー
-    mcp.pinMode(1, INPUT_PULLUP);
-    mcp.pinMode(2, INPUT_PULLUP);
+    mcp.pinMode(MCP_PIN_SELECT_KEY, INPUT_PULLUP); // GPA0 / SW1
+    mcp.pinMode(MCP_PIN_UP_KEY, INPUT_PULLUP);     // GPA1 / SW2
+    mcp.pinMode(MCP_PIN_DOWN_KEY, INPUT_PULLUP);   // GPA2 / SW3
     mcp.pinMode(MCP_PIN_REC_SW, INPUT);
 
     mcp.pinMode(8, OUTPUT);
@@ -418,6 +442,10 @@ void setup()
         while (1)
             delay(100);
     }
+    SDCard_setIntervals(
+        appSettings.logIntervalMs,
+        appSettings.sdFlushIntervalMs
+    );
 
     Serial.println("GPS UARTを初期化中...");
     gpsuart.setRxBufferSize(4096);
@@ -434,10 +462,10 @@ void setup()
     tc.password  = WIFI_PASSWORD;
     tc.serverUrl = SERVER_URL;   // TraccarのOsmAndポート
     tc.deviceId  = DEVICE_ID;
+    WiFiTraccar_setEnabled(appSettings.wifiEnabled);
     WiFiTraccar_begin(tc);
 
-
-    Bluetooth_begin();
+    Bluetooth_setEnabled(appSettings.bluetoothEnabled);
 
     Display_showMessage("ALL OK");
 
@@ -457,40 +485,49 @@ void loop()
         gpsReceiving = true;
         if (c == '\n')
         {
-            line.trim();
             if (line.length() > 0)
             {
-                if (gps.analyze_sentence(line))
+                // BLEにはCR/LFを含む受信原文を送る。解析用コピーだけtrimする。
+                String rawNmea = line;
+                rawNmea += '\n';
+                Bluetooth_sendNMEA(rawNmea);
+
+                String sentence = line;
+                sentence.trim();
+
+                if (sentence.length() > 0 && gps.analyze_sentence(sentence))
                 {
                     gpsValid = static_cast<bool>(gps.RMC);
                     if (gpsValid)
                         gpsFields = buildGpsFields();
-                    if (line.length() >= 6)
+
+                    if (sentence.length() >= 6)
                     {
-                        String sentenceType = line.substring(3, 6);
+                        String sentenceType = sentence.substring(3, 6);
                         if (sentenceType == "RMC")
                             Nav_updateFromPygps2();
                         else if (sentenceType == "GSV")
-                            Sat_updateFromPygps2(line);
+                            Sat_updateFromPygps2(sentence);
                     }
                 }
             }
 
             line = "";
         }
-        else if (c != '\r' && line.length() < 200)
+        else if (line.length() < 200)
         {
+            // CRも保持する。次のLFと合わせてBLEへ受信時のCRLFを渡す。
             line += c;
         }
     }
 
     mcp.digitalWrite(8, gpsReceiving ? HIGH : LOW);
-    Bluetooth_update(gpsValid, gpsFields);
     Input_poll();
     SDCard_update(recSwitchOn, gpsValid, gpsFields);
 
     static uint32_t lastTraccar = 0;
-    if (Nav_isFresh() && millis() - lastTraccar >= 10000) {
+    if (appSettings.wifiEnabled && Nav_isFresh() &&
+        millis() - lastTraccar >= appSettings.traccarIntervalMs) {
         lastTraccar = millis();
         TraccarPosition p;
         p.lat = navLat;  p.lon = navLon;  p.speedKmh = navSpeedKmh;
@@ -534,5 +571,9 @@ void loop()
     screen.statusText = SDCard_statusText();
     String traccar_status = traccarStateText(WiFiTraccar_getStatus());
     screen.wifistatusText = traccar_status;
-    Display_draw(screen);
+
+    if (ConfigMenu_isOpen())
+        ConfigMenu_draw();
+    else
+        Display_draw(screen);
 }
