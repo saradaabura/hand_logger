@@ -51,7 +51,8 @@ struct DisplayData
     bool gsaAvailable = false;
     String fixStatus;
     String fixSelect;
-    int numSatellites = 0;
+    int using_satellite = 0;
+    int view_satellites = 0;
 
     bool navFresh = false;
     double navLat = 0;

@@ -142,9 +142,9 @@ void UI_drawInfo(const DisplayData& data)
         mprint(0, 32, "ホウイ:");
         mprint(32, 32, data.courseOverGround.c_str());
         mprint(0, 40, "エイセイ:");
-
-        String satellites = String(data.numSatellites);
-        mprint(40, 40, satellites.c_str());
+        String using_satellites = String(data.using_satellite);
+        String view_satellites = String(data.view_satellites);
+        mprint(40, 40, (using_satellites + String("/") + view_satellites).c_str());
 
         if (data.datetimeValid)
         {

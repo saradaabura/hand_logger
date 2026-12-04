@@ -518,7 +518,8 @@ void loop()
     screen.gsaAvailable = static_cast<bool>(gps.GSA);
     screen.fixStatus = gps.GSA.fix_status;
     screen.fixSelect = gps.GSA.fix_select;
-    screen.numSatellites = gps.GSV.num_satellites;
+    screen.view_satellites = gps.GSV.num_satellites;
+    screen.using_satellite = gps.GSA.satellites_used.size();
     screen.navFresh = Nav_isFresh();
     screen.navLat = navLat;
     screen.navLon = navLon;
