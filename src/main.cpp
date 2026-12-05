@@ -70,7 +70,7 @@ static String buildGpsFields()
 #define MCP_PIN_DOWN_KEY   1   // GPA2 / SW3
 #define MCP_PIN_REC_SW     3   // GPA3 / SW5
 
-static const uint32_t KEY_LONG_PRESS_MS = 1500;
+static const uint32_t KEY_LONG_PRESS_MS = 1200;
 static UiMode uiMode      = UI_MODE_INFO;
 static bool   recSwitchOn = false;   // 記録スイッチ(チャタリング除去後)
 
@@ -85,6 +85,8 @@ static void Input_poll()
     static uint32_t selectDownAt = 0;
     static bool upWasPressed = false;
     static bool downWasPressed = false;
+    static bool downLongDone = false;
+    static uint32_t downDownAt = 0;
 
     if (millis() - lastPoll < 20)
         return;
@@ -101,15 +103,36 @@ static void Input_poll()
     const bool upPressed = !(stableBits & (1 << MCP_PIN_UP_KEY));
     const bool downPressed = !(stableBits & (1 << MCP_PIN_DOWN_KEY));
 
-    // SW2: 上 / SW3: 下。メニュー表示中だけ有効。
-    if (ConfigMenu_isOpen())
+    // SW2: 上
+    if (ConfigMenu_isOpen() && upPressed && !upWasPressed)
     {
-        if (upPressed && !upWasPressed)
-            ConfigMenu_move(-1);
-        if (downPressed && !downWasPressed)
+        ConfigMenu_move(-1);
+    }
+
+    upWasPressed = upPressed;
+
+
+    // SW3: 下・長押し
+    if (downPressed && !downWasPressed)
+    {
+        downDownAt = millis();
+        downLongDone = false;
+
+        // メニュー表示中は下へ移動
+        if (ConfigMenu_isOpen())
             ConfigMenu_move(1);
     }
-    upWasPressed = upPressed;
+
+    // 長押し判定
+    if (downPressed && !downLongDone &&
+        millis() - downDownAt >= KEY_LONG_PRESS_MS)
+    {
+        downLongDone = true;
+
+        if (!ConfigMenu_isOpen())
+            Send_SOS_traccar();
+    }
+
     downWasPressed = downPressed;
 
     // SW1: 短押しはページ切替または決定、長押しはメニュー開閉/戻る。
@@ -235,6 +258,20 @@ static void Nav_onFix()
     navPrevValid = true;
 
     Track_add();
+}
+
+static void Send_SOS_traccar()
+{
+    std::string alarm = "sos";
+    TraccarPosition p;
+        p.lat = navLat;  p.lon = navLon;  p.speedKmh = navSpeedKmh;
+        p.altitude = gps.GGA.altitude.toFloat();
+        p.hdop = gps.GGA.hdop.toFloat();
+        p.accuracy = gps.GST.rms.toFloat();
+        if (navCourseValid) p.bearing = navCourse;
+        p.addInt("satellites", gps.GSV.num_satellites);
+        p.addInt("alarm", std::stol(alarm));
+        WiFiTraccar_send(p);
 }
 
 #define MAX_SATS 64
@@ -367,6 +404,13 @@ void setup()
     Serial.begin(115200);
     delay(1000);
 
+    if (psramInit()) {
+        Serial.printf("すべてのPSRAM: %d bytes\n", ESP.getPsramSize());
+        Serial.printf("使用可能なPSRAM: %d bytes\n", ESP.getFreePsram());
+    } else {
+        Serial.println("PSRAMが使用不可");
+    }
+
     Settings_begin();
     ConfigMenu_begin();
 
@@ -388,6 +432,7 @@ void setup()
             delay(100);
         }
     }
+    // IOエキスパンダ ピン初期化
     mcp.pinMode(MCP_PIN_SELECT_KEY, INPUT_PULLUP); // GPA0 / SW1
     mcp.pinMode(MCP_PIN_UP_KEY, INPUT_PULLUP);     // GPA1 / SW2
     mcp.pinMode(MCP_PIN_DOWN_KEY, INPUT_PULLUP);   // GPA2 / SW3
@@ -401,6 +446,7 @@ void setup()
     mcp.digitalWrite(9, LOW);
     mcp.digitalWrite(10, LOW);
 
+    // LSM6DSV16X初期化
     Serial.println("LSM6DSV16Xを初期化中...");
     if (!lsm6ds.begin(Wire, 0x6A))
     {
@@ -447,6 +493,7 @@ void setup()
         appSettings.sdFlushIntervalMs
     );
 
+    // GPS初期化
     Serial.println("GPS UARTを初期化中...");
     gpsuart.setRxBufferSize(4096);
     gpsuart.begin(
@@ -457,14 +504,15 @@ void setup()
     );
 
     Serial.println("Wi-Fi機能(Traccar機能)を初期化中...");
+    // config.hから定義された値を使用
     TraccarConfig tc;
     tc.ssid      = WIFI_SSID;
     tc.password  = WIFI_PASSWORD;
-    tc.serverUrl = SERVER_URL;   // TraccarのOsmAndポート
+    tc.serverUrl = SERVER_URL;   // example "http://example.ex:5055"
     tc.deviceId  = DEVICE_ID;
     WiFiTraccar_setEnabled(appSettings.wifiEnabled);
     WiFiTraccar_begin(tc);
-
+    // BLE初期化
     Bluetooth_setEnabled(appSettings.bluetoothEnabled);
 
     Display_showMessage("ALL OK");
@@ -516,7 +564,6 @@ void loop()
         }
         else if (line.length() < 200)
         {
-            // CRも保持する。次のLFと合わせてBLEへ受信時のCRLFを渡す。
             line += c;
         }
     }
@@ -524,7 +571,7 @@ void loop()
     mcp.digitalWrite(8, gpsReceiving ? HIGH : LOW);
     Input_poll();
     SDCard_update(recSwitchOn, gpsValid, gpsFields);
-
+    // Traccar系
     static uint32_t lastTraccar = 0;
     if (appSettings.wifiEnabled && Nav_isFresh() &&
         millis() - lastTraccar >= appSettings.traccarIntervalMs) {
@@ -538,7 +585,7 @@ void loop()
         p.addInt("satellites", gps.GSV.num_satellites);   // 任意の項目
         WiFiTraccar_send(p);                               // キューに積むだけで即戻る
     }
-
+    // OLED描画
     static uint32_t lastDisplay = 0;
     if (millis() - lastDisplay < 250)
         return;
@@ -572,6 +619,7 @@ void loop()
     String traccar_status = traccarStateText(WiFiTraccar_getStatus());
     screen.wifistatusText = traccar_status;
 
+    // 設定メニュー用の処理
     if (ConfigMenu_isOpen())
         ConfigMenu_draw();
     else
