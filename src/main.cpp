@@ -74,6 +74,8 @@ static const uint32_t KEY_LONG_PRESS_MS = 1200;
 static UiMode uiMode      = UI_MODE_INFO;
 static bool   recSwitchOn = false;   // 記録スイッチ(チャタリング除去後)
 
+static void Send_SOS_traccar();
+
 static void Input_poll()
 {
     static uint32_t lastPoll = 0;
@@ -262,7 +264,6 @@ static void Nav_onFix()
 
 static void Send_SOS_traccar()
 {
-    std::string alarm = "sos";
     TraccarPosition p;
         p.lat = navLat;  p.lon = navLon;  p.speedKmh = navSpeedKmh;
         p.altitude = gps.GGA.altitude.toFloat();
@@ -270,7 +271,7 @@ static void Send_SOS_traccar()
         p.accuracy = gps.GST.rms.toFloat();
         if (navCourseValid) p.bearing = navCourse;
         p.addInt("satellites", gps.GSV.num_satellites);
-        p.addInt("alarm", std::stol(alarm));
+        p.addText("alarm", "sos");
         WiFiTraccar_send(p);
 }
 
