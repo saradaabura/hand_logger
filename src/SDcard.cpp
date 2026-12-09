@@ -15,6 +15,9 @@
 #define SD_MISO  8
 #define SD_MOSI  9
 
+#define MCP_PIN_SD_LED  9   // GPB1 : SD記録中LED
+#define MCP_PIN_SD_WRITE_LED 10 // GPB2 : SD書き込み中LED
+
 static const uint32_t SD_FREQ_HZ = 400000;
 static Adafruit_MCP23X17* sdMcp = nullptr;
 static PTSolns_AHTx aht;
@@ -58,6 +61,8 @@ static void SDLog_begin();
 bool SDCard_begin(Adafruit_MCP23X17& mcp)
 {
     sdMcp = &mcp;
+    sdMcp->pinMode(MCP_PIN_SD_LED, OUTPUT);
+    sdMcp->pinMode(MCP_PIN_SD_WRITE_LED, OUTPUT);
 
     Serial.println("AHT21Bを初期化中...");
     if (!aht.begin())
@@ -86,8 +91,6 @@ bool SDCard_begin(Adafruit_MCP23X17& mcp)
     SDLog_begin();
     return true;
 }
-
-#define MCP_PIN_SD_LED  9   // GPB1 : SD記録中LED
 
 static uint32_t logRowIntervalMs   = 1000;   // RAMバッファへ積む周期
 static uint32_t logFlushIntervalMs = 60000;  // SDへ保存する周期(30000 / 60000)
@@ -257,7 +260,9 @@ static void SDLog_task(void* arg)
             delete job.data;
         }
 
+        if (sdMcp) sdMcp->digitalWrite(MCP_PIN_SD_WRITE_LED, HIGH);
         bool ok = SDLog_writePending();
+        if (sdMcp) sdMcp->digitalWrite(MCP_PIN_SD_WRITE_LED, LOW);
 
         if (job.type == LOG_JOB_STOP)
         {
