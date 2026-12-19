@@ -76,6 +76,36 @@ static bool   recSwitchOn = false;   // 記録スイッチ(チャタリング除
 
 static void Send_SOS_traccar();
 
+static void write_ephemeris() {
+  if (receivedSize == 0) {
+    Serial.println("データ(write_ephemeris)がありません");
+    return;
+  }
+
+  size_t sentBytes = gpsuart.write(fileBuffer, receivedSize);
+  
+  // 送信完了まで待機（この直後にスリープやピン切り替えをする場合に重要）
+  gpsuart.flush();
+
+  Serial.printf("UART送信完了: %u / %u バイト\n", sentBytes, receivedSize);
+}
+
+static void get2write_ep(){
+    Serial.println("エフェメリス書き込み");
+    if (WiFiTraccar_isConnected())
+    {
+        Serial.println("ネットに繋がるからえふぇめりすだうんろーどします");
+        get_ephemeris();
+        write_ephemeris();
+        Serial.println("エフェメリス書き込み完了");
+    }
+    else
+    {
+        Serial.println("ネットに繋がらないからえふぇめりすだうんろーどしません");
+    }
+    Serial.println("エフェメリス処理終了");
+}
+
 static void Input_poll()
 {
     static uint32_t lastPoll = 0;
@@ -86,9 +116,12 @@ static void Input_poll()
     static bool selectLongDone = false;
     static uint32_t selectDownAt = 0;
     static bool upWasPressed = false;
+    static bool upLongDone = false;
+    static uint32_t upDownAt = 0;
     static bool downWasPressed = false;
     static bool downLongDone = false;
     static uint32_t downDownAt = 0;
+
 
     if (millis() - lastPoll < 20)
         return;
@@ -112,6 +145,15 @@ static void Input_poll()
     }
 
     upWasPressed = upPressed;
+
+    if (upPressed && !upLongDone &&
+        millis() - upDownAt >= KEY_LONG_PRESS_MS)
+    {
+        upLongDone = true;
+
+        if (!ConfigMenu_isOpen())
+            get2write_ep();
+    }
 
 
     // SW3: 下・長押し
@@ -262,19 +304,6 @@ static void Nav_onFix()
     Track_add();
 }
 
-static void write_ephemeris() {
-  if (receivedSize == 0) {
-    Serial.println("データ(write_ephemeris)がありません");
-    return;
-  }
-
-  size_t sentBytes = gpsuart.write(fileBuffer, receivedSize);
-  
-  // 送信完了まで待機（この直後にスリープやピン切り替えをする場合に重要）
-  gpsuart.flush();
-
-  Serial.printf("UART送信完了: %u / %u バイト\n", sentBytes, receivedSize);
-}
 
 static void Send_SOS_traccar()
 {
@@ -535,11 +564,6 @@ void setup()
     Serial.println("========================");
     Serial.println("SYSTEM READY");
     Serial.println("========================");
-
-    Serial.println("エフェメリス書き込み");
-    get_ephemeris();
-    write_ephemeris();
-    Serial.println("エフェメリス書き込み完了");
 }
 
 void loop()
