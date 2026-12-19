@@ -9,6 +9,7 @@
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
 #include <freertos/queue.h>
+#include <config.h>
 
 // =====================================================
 // 内部状態
@@ -590,4 +591,52 @@ TraccarStatus WiFiTraccar_getStatus()
     s.lastHttpCode  = statLastCode;
 
     return s;
+}
+
+// GPSエフェメリス取得
+// 6KB + α のバッファを静的または動的に確保（6KBならグローバル配列でも可）
+constexpr size_t MAX_FILE_SIZE = 8192; 
+uint8_t fileBuffer[MAX_FILE_SIZE];
+size_t receivedSize = 0;
+
+bool get_ephemeris() {
+  HTTPClient http;
+  String url = String(EPHEMERIS_URL).c_str(); // EPHEMERIS_URLを使用する
+  http.begin(url);
+  
+  int httpCode = http.GET();
+  if (httpCode != HTTP_CODE_OK) {
+    http.end();
+    return false;
+  }
+
+  int contentLength = http.getSize();
+  // サイズが判明していてバッファを超える場合は中断
+  if (contentLength > (int)MAX_FILE_SIZE) {
+    http.end();
+    return false;
+  }
+
+  WiFiClient* stream = http.getStreamPtr();
+  receivedSize = 0;
+
+  while (http.connected() && (contentLength < 0 || (int)receivedSize < contentLength)) {
+    size_t available = stream->available();
+    if (available > 0) {
+      // バッファ溢れ防止
+      size_t toRead = min(available, MAX_FILE_SIZE - receivedSize);
+      if (toRead == 0) break;
+
+      size_t bytesRead = stream->readBytes(fileBuffer + receivedSize, toRead);
+      receivedSize += bytesRead;
+    }
+    delay(0.1);
+  }
+
+  http.end();
+  if (receivedSize < MAX_FILE_SIZE) {
+    fileBuffer[receivedSize] = '\0';
+  }
+
+  return true;
 }

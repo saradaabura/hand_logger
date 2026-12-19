@@ -262,6 +262,20 @@ static void Nav_onFix()
     Track_add();
 }
 
+static void write_ephemeris() {
+  if (receivedSize == 0) {
+    Serial.println("データ(write_ephemeris)がありません");
+    return;
+  }
+
+  size_t sentBytes = gpsuart.write(fileBuffer, receivedSize);
+  
+  // 送信完了まで待機（この直後にスリープやピン切り替えをする場合に重要）
+  gpsuart.flush();
+
+  Serial.printf("UART送信完了: %u / %u バイト\n", sentBytes, receivedSize);
+}
+
 static void Send_SOS_traccar()
 {
     TraccarPosition p;
@@ -521,6 +535,11 @@ void setup()
     Serial.println("========================");
     Serial.println("SYSTEM READY");
     Serial.println("========================");
+
+    Serial.println("エフェメリス書き込み");
+    get_ephemeris();
+    write_ephemeris();
+    Serial.println("エフェメリス書き込み完了");
 }
 
 void loop()

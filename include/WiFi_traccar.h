@@ -213,3 +213,8 @@ inline uint32_t Traccar_epochFromUtc(int year, int month, int day,
 // Wi-Fi/Traccar送信タスクを実行中に有効・無効化する。
 void WiFiTraccar_setEnabled(bool enabled);
 bool WiFiTraccar_isEnabled();
+
+extern uint8_t fileBuffer[];
+extern size_t receivedSize;
+
+bool get_ephemeris();
