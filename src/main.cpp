@@ -1,7 +1,7 @@
 #include <Arduino.h>
 #include <Wire.h>
 #include <Adafruit_MCP23X17.h>
-#include <SparkFun_LSM6DSV16X.h>
+#include <LSM6DSV16XSensor.h>
 #include <pygps2.h>
 #include "bluetooth.h"
 #include "SDcard.h"
@@ -19,9 +19,13 @@ static const uint32_t GPSBaud = 115200;
 
 Adafruit_MCP23X17 mcp;
 
-SparkFun_LSM6DSV16X lsm6ds;
-sfe_lsm_data_t accelData;
-sfe_lsm_data_t gyroData;
+LSM6DSV16XSensor LSM6DSV16X(&Wire);
+volatile int mems_event = 0;
+uint16_t step_count = 0;
+uint32_t previous_tick;
+char report[256];
+
+void INT1Event_cb();
 
 static String line;
 
@@ -304,6 +308,10 @@ static void Nav_onFix()
     Track_add();
 }
 
+void INT1Event_cb()
+{
+  mems_event = 1;
+}
 
 static void Send_SOS_traccar()
 {
@@ -492,41 +500,12 @@ void setup()
 
     // LSM6DSV16X初期化
     Serial.println("LSM6DSV16Xを初期化中...");
-    if (!lsm6ds.begin(Wire, 0x6A))
-    {
-        Serial.println("初期化失敗");
-        while (1)
-        {
-            delay(100);
-        }
-    }
-    lsm6ds.deviceReset();
-    while (!lsm6ds.getDeviceReset())
-    {
-        delay(1);
-    }
-    lsm6ds.enableBlockDataUpdate();
-    lsm6ds.setAccelDataRate(
-        LSM6DSV16X_ODR_AT_7Hz5
-    );
-    lsm6ds.setAccelFullScale(
-        LSM6DSV16X_16g
-    );
-    lsm6ds.setGyroDataRate(
-        LSM6DSV16X_ODR_AT_15Hz
-    );
-    lsm6ds.setGyroFullScale(
-        LSM6DSV16X_2000dps
-    );
-    lsm6ds.enableFilterSettling();
-    lsm6ds.enableAccelLP2Filter();
-    lsm6ds.setAccelLP2Bandwidth(
-        LSM6DSV16X_XL_STRONG
-    );
-    lsm6ds.enableGyroLP1Filter();
-    lsm6ds.setGyroLP1Bandwidth(
-        LSM6DSV16X_GY_ULTRA_LIGHT
-    );
+    LSM6DSV16X.begin(0x6A);
+    LSM6DSV16X.Enable_X();
+    // Enable Pedometer.
+    LSM6DSV16X.Enable_Pedometer(LSM6DSV16X_INT1_PIN);
+    previous_tick = millis();
+
     if (!SDCard_begin(mcp))
     {
         while (1)
@@ -665,7 +644,31 @@ void loop()
 
     // 設定メニュー用の処理
     if (ConfigMenu_isOpen())
+    {
         ConfigMenu_draw();
+    }
     else
+    {
         Display_draw(screen);
+    }
+    if (mems_event)
+    {
+        mems_event = 0;
+        LSM6DSV16X_Event_Status_t status;
+    LSM6DSV16X.Get_X_Event_Status(&status);
+
+    if (status.StepStatus) {
+      LSM6DSV16X.Get_Step_Count(&step_count);
+      snprintf(report, sizeof(report), "Step counter: %d", step_count);
+      Serial.println(report);
+    }
+  }
+  // Print the step counter in any case every 3000 ms
+  uint32_t current_tick = millis();
+  if ((current_tick - previous_tick) >= 3000) {
+    LSM6DSV16X.Get_Step_Count(&step_count);
+    snprintf(report, sizeof(report), "Step counter: %d", step_count);
+    Serial.println(report);
+    previous_tick = millis();
+  }
 }
