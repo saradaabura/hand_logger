@@ -19,13 +19,15 @@ static const uint32_t GPSBaud = 115200;
 
 Adafruit_MCP23X17 mcp;
 
-LSM6DSV16XSensor LSM6DSV16X(&Wire);
+LSM6DSV16XSensor LSM6DSV16X(
+    &Wire,
+    LSM6DSV16X_I2C_ADD_L
+);
 volatile int mems_event = 0;
 uint16_t step_count = 0;
 uint32_t previous_tick;
 char report[256];
 
-void INT1Event_cb();
 
 static String line;
 
@@ -148,16 +150,15 @@ static void Input_poll()
         ConfigMenu_move(-1);
     }
 
-    upWasPressed = upPressed;
+    if (upPressed && !upWasPressed) {
+        upDownAt = millis();
+        upLongDone = false;
 
-    if (upPressed && !upLongDone &&
-        millis() - upDownAt >= KEY_LONG_PRESS_MS)
-    {
-        upLongDone = true;
-
-        if (!ConfigMenu_isOpen())
-            get2write_ep();
+    if (ConfigMenu_isOpen())
+        ConfigMenu_move(-1);
     }
+
+    upWasPressed = upPressed;
 
 
     // SW3: 下・長押し
@@ -306,11 +307,6 @@ static void Nav_onFix()
     navPrevValid = true;
 
     Track_add();
-}
-
-void INT1Event_cb()
-{
-  mems_event = 1;
 }
 
 static void Send_SOS_traccar()
@@ -500,7 +496,7 @@ void setup()
 
     // LSM6DSV16X初期化
     Serial.println("LSM6DSV16Xを初期化中...");
-    LSM6DSV16X.begin(0x6A);
+    LSM6DSV16X.begin();
     LSM6DSV16X.Enable_X();
     // Enable Pedometer.
     LSM6DSV16X.Enable_Pedometer(LSM6DSV16X_INT1_PIN);
