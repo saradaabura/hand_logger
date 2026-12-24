@@ -9,6 +9,7 @@
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
 #include <freertos/queue.h>
+#include <freertos/semphr.h>
 
 #define SD_CS    4
 #define SD_SCK   7
@@ -19,9 +20,56 @@
 #define MCP_PIN_SD_WRITE_LED 10 // GPB2 : SD書き込み中LED
 
 static const uint32_t SD_FREQ_HZ = 400000;
+static const uint32_t SD_REMOUNT_INTERVAL_MS = 5000;
+
+static const char TRACCAR_QUEUE_PATH[] = "/traccar_q.txt";
+static const char TRACCAR_POS_PATH[]   = "/traccar_pos.bin";
+static const uint32_t TRACCAR_QUEUE_MAX_BYTES = 512UL * 1024UL;
+static const size_t   TRACCAR_QUEUE_LINE_MAX  = 1024;
+
 static Adafruit_MCP23X17* sdMcp = nullptr;
 static PTSolns_AHTx aht;
 static bool sdReady = false;
+static SemaphoreHandle_t sdMutex = nullptr;
+static uint32_t lastRemountAttemptMs = 0;
+
+static bool     tqInitialized = false;
+static uint32_t tqReadOffset  = 0;
+static uint32_t tqFileSize    = 0;
+static volatile uint32_t tqCount = 0;
+
+static bool SD_lock(uint32_t waitMs = 3000)
+{
+    if (!sdMutex)
+        return false;
+    return xSemaphoreTake(sdMutex, pdMS_TO_TICKS(waitMs)) == pdTRUE;
+}
+
+static void SD_unlock()
+{
+    if (sdMutex)
+        xSemaphoreGive(sdMutex);
+}
+
+static bool SD_mount();
+static void SDTraccarQueue_initLocked();
+
+static bool SD_ensureMountedLocked()
+{
+    if (sdReady)
+        return true;
+
+    uint32_t now = millis();
+    if (lastRemountAttemptMs != 0 && now - lastRemountAttemptMs < SD_REMOUNT_INTERVAL_MS)
+        return false;
+
+    lastRemountAttemptMs = now;
+    sdReady = SD_mount();
+    if (sdReady)
+        SDTraccarQueue_initLocked();
+
+    return sdReady;
+}
 
 static void SD_about()
 {
@@ -75,17 +123,27 @@ bool SDCard_begin(Adafruit_MCP23X17& mcp)
     pinMode(SD_CS, OUTPUT);
     digitalWrite(SD_CS, HIGH);
 
+    sdMutex = xSemaphoreCreateMutex();
+    if (!sdMutex)
+        Serial.println("SDミューテックスの作成に失敗");
+
     SPI.begin(SD_SCK, SD_MISO, SD_MOSI, SD_CS);
     sdReady = SD.begin(SD_CS, SPI, SD_FREQ_HZ);
 
     if (!sdReady)
     {
+        lastRemountAttemptMs = millis();
         Serial.println("SDカード初期化失敗");
         Serial.println("BLEは続行します");
     }
     else
     {
         SD_about();
+        if (SD_lock())
+        {
+            SDTraccarQueue_initLocked();
+            SD_unlock();
+        }
     }
 
     SDLog_begin();
@@ -103,7 +161,7 @@ static const UBaseType_t  LOG_QUEUE_LEN    = 8;
 static const char LOG_HEADER[] =
     "datetime,latitude,longitude,altitude,"
     "speed_kmh,course,satellites,"
-    "temperature_c,humidity_pct\r\n";
+    "temperature_c,humidity_pct,steps\r\n";
 
 enum LogJobType : uint8_t
 {
@@ -139,13 +197,8 @@ static bool SD_mount()
 
 static bool SDLog_prepareFile()
 {
-    if (!sdReady)
-    {
-        sdReady = SD_mount();
-
-        if (!sdReady)
-            return false;
-    }
+    if (!SD_ensureMountedLocked())
+        return false;
 
     if (logPath.length() > 0)
         return true;
@@ -242,7 +295,15 @@ static void SDLog_task(void* arg)
         {
             logPath     = "";
             pendingData = "";
-            logSdError  = !SDLog_prepareFile();
+            if (SD_lock())
+            {
+                logSdError = !SDLog_prepareFile();
+                SD_unlock();
+            }
+            else
+            {
+                logSdError = true;
+            }
 
             if (logSdError)
                 Serial.println("ログ記録開始失敗: SDカードを確認してください");
@@ -261,7 +322,12 @@ static void SDLog_task(void* arg)
         }
 
         if (sdMcp) sdMcp->digitalWrite(MCP_PIN_SD_WRITE_LED, HIGH);
-        bool ok = SDLog_writePending();
+        bool ok = false;
+        if (SD_lock())
+        {
+            ok = SDLog_writePending();
+            SD_unlock();
+        }
         if (sdMcp) sdMcp->digitalWrite(MCP_PIN_SD_WRITE_LED, LOW);
 
         if (job.type == LOG_JOB_STOP)

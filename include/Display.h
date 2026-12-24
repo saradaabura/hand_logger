@@ -7,6 +7,7 @@ enum UiMode : uint8_t
     UI_MODE_COMPASS,
     UI_MODE_TRACK,
     UI_MODE_SKY,
+    UI_MODE_ENV,
     UI_MODE_COUNT
 };
 
@@ -61,6 +62,12 @@ struct DisplayData
     float navCourse = 0;
     bool navCourseValid = false;
     double odoMeters = 0;
+
+    bool envValid = false;
+    float tempC = 0.0f;
+    float humPct = 0.0f;
+    uint16_t stepCount = 0;
+    uint32_t traccarQueued = 0;
 
     const TrackPt* trackPoints = nullptr;
     int trackCount = 0;

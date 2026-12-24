@@ -378,6 +378,55 @@ void UI_drawSky(const DisplayData& data)
     snprintf(buf, sizeof(buf), "%d/%d", totalTracked, totalVisible);
     mprint(98, 46, buf);
 }
+
+void UI_drawEnv(const DisplayData& data)
+{
+    char buf[32];
+
+    mprint(0, 0, "カンキョウ/ホスウ");
+    canvas.drawFastHLine(0, 9, 128, TFT_WHITE);
+
+    mprint(0, 13, "オンド:");
+    if (data.envValid)
+        snprintf(buf, sizeof(buf), "%.1f C", data.tempC);
+    else
+        snprintf(buf, sizeof(buf), "--.- C");
+    mprint(44, 13, buf);
+
+    mprint(0, 23, "シツド:");
+    if (data.envValid)
+        snprintf(buf, sizeof(buf), "%.1f %%", data.humPct);
+    else
+        snprintf(buf, sizeof(buf), "--.- %%");
+    mprint(44, 23, buf);
+
+    mprint(0, 33, "フカイ:");
+    if (data.envValid)
+    {
+        float di = 0.81f * data.tempC +
+                   0.01f * data.humPct * (0.99f * data.tempC - 14.3f) +
+                   46.3f;
+        const char* level = "";
+        if (di < 65.0f) level = "カイテキ";
+        else if (di < 75.0f) level = "フツウ";
+        else if (di < 80.0f) level = "アツイ";
+        else level = "キケン";
+        snprintf(buf, sizeof(buf), "%.0f %s", di, level);
+    }
+    else
+    {
+        snprintf(buf, sizeof(buf), "--");
+    }
+    mprint(44, 33, buf);
+
+    mprint(0, 44, "ホスウ:");
+    snprintf(buf, sizeof(buf), "%u", (unsigned)data.stepCount);
+    mprint(44, 44, buf);
+
+    mprint(76, 44, "マチ:");
+    snprintf(buf, sizeof(buf), "%lu", (unsigned long)data.traccarQueued);
+    mprint(102, 44, buf);
+}
 }
 
 bool Display_begin()
@@ -415,6 +464,7 @@ void Display_draw(const DisplayData& data)
         case UI_MODE_COMPASS: UI_drawCompass(data); break;
         case UI_MODE_TRACK: UI_drawTrack(data); break;
         case UI_MODE_SKY: UI_drawSky(data); break;
+        case UI_MODE_ENV: UI_drawEnv(data); break;
         default: UI_drawInfo(data); break;
     }
 
