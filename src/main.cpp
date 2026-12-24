@@ -525,10 +525,11 @@ void setup()
     Serial.println("Wi-Fi機能(Traccar機能)を初期化中...");
     // config.hから定義された値を使用
     TraccarConfig tc;
-    tc.ssid      = WIFI_SSID;
-    tc.password  = WIFI_PASSWORD;
-    tc.serverUrl = SERVER_URL;   // example "http://example.ex:5055"
-    tc.deviceId  = DEVICE_ID;
+    tc.ssid        = WIFI_SSID;
+    tc.password    = WIFI_PASSWORD;
+    tc.serverUrl   = SERVER_URL;   // example "http://example.ex:5055"
+    tc.deviceId    = DEVICE_ID;
+    tc.queueLength = 256;
     WiFiTraccar_setEnabled(appSettings.wifiEnabled);
     WiFiTraccar_begin(tc);
     // BLE初期化
@@ -589,7 +590,12 @@ void loop()
 
     mcp.digitalWrite(8, gpsReceiving ? HIGH : LOW);
     Input_poll();
-    SDCard_update(recSwitchOn, gpsValid, gpsFields);
+    SDCard_update(recSwitchOn, gpsValid, gpsFields, step_count);
+
+    float envTempC = 0.0f;
+    float envHumPct = 0.0f;
+    bool envValid = SDCard_getEnv(envTempC, envHumPct);
+
     // Traccar系
     static uint32_t lastTraccar = 0;
     if (appSettings.wifiEnabled && Nav_isFresh() &&
@@ -602,6 +608,11 @@ void loop()
         p.accuracy = gps.GST.rms.toFloat();
         if (navCourseValid) p.bearing = navCourse;
         p.addInt("satellites", gps.GSV.num_satellites);   // 任意の項目
+        if (envValid) {
+            p.addNumber("temp", envTempC, 1);
+            p.addNumber("hum", envHumPct, 1);
+        }
+        p.addInt("steps", step_count);
         WiFiTraccar_send(p);                               // キューに積むだけで即戻る
     }
     // OLED描画
@@ -630,13 +641,18 @@ void loop()
     screen.navCourse = navCourse;
     screen.navCourseValid = navCourseValid;
     screen.odoMeters = odoMeters;
+    screen.envValid = envValid;
+    screen.tempC = envTempC;
+    screen.humPct = envHumPct;
+    screen.stepCount = step_count;
     screen.trackPoints = trackPts;
     screen.trackCount = trackCount;
     screen.satellites = sats;
     screen.satelliteCount = MAX_SATS;
     screen.statusText = SDCard_statusText();
-    String traccar_status = traccarStateText(WiFiTraccar_getStatus());
-    screen.wifistatusText = traccar_status;
+    TraccarStatus traccarStatus = WiFiTraccar_getStatus();
+    screen.traccarQueued = traccarStatus.queued;
+    screen.wifistatusText = traccarStateText(traccarStatus);
 
     // 設定メニュー用の処理
     if (ConfigMenu_isOpen())

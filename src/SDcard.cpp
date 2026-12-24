@@ -52,7 +52,347 @@ static void SD_unlock()
 }
 
 static bool SD_mount();
+static bool SD_ensureMountedLocked();
 static void SDTraccarQueue_initLocked();
+
+static void SDTraccarQueue_savePosLocked(uint32_t offset)
+{
+    File pf = SD.open(TRACCAR_POS_PATH, FILE_WRITE);
+    if (!pf)
+        return;
+
+    pf.write(reinterpret_cast<const uint8_t*>(&offset), sizeof(offset));
+    pf.close();
+}
+
+static uint32_t SDTraccarQueue_loadPosLocked()
+{
+    if (!SD.exists(TRACCAR_POS_PATH))
+        return 0;
+
+    File pf = SD.open(TRACCAR_POS_PATH, FILE_READ);
+    if (!pf)
+        return 0;
+
+    uint32_t offset = 0;
+    size_t readLen = pf.read(reinterpret_cast<uint8_t*>(&offset), sizeof(offset));
+    pf.close();
+
+    return (readLen == sizeof(offset)) ? offset : 0;
+}
+
+static void SDTraccarQueue_resetLocked()
+{
+    if (SD.exists(TRACCAR_QUEUE_PATH))
+        SD.remove(TRACCAR_QUEUE_PATH);
+    if (SD.exists(TRACCAR_POS_PATH))
+        SD.remove(TRACCAR_POS_PATH);
+
+    tqReadOffset = 0;
+    tqFileSize   = 0;
+    tqCount      = 0;
+}
+
+static uint32_t SDTraccarQueue_countRemainingLocked()
+{
+    File qf = SD.open(TRACCAR_QUEUE_PATH, FILE_READ);
+    if (!qf)
+        return 0;
+
+    if (tqReadOffset > 0 && !qf.seek(tqReadOffset))
+    {
+        qf.close();
+        return 0;
+    }
+
+    uint32_t count = 0;
+    bool hasChars = false;
+    uint8_t buf[128];
+
+    while (qf.available())
+    {
+        size_t n = qf.read(buf, sizeof(buf));
+        if (n == 0)
+            break;
+
+        for (size_t i = 0; i < n; ++i)
+        {
+            char c = static_cast<char>(buf[i]);
+            if (c == '\n')
+            {
+                if (hasChars)
+                    count++;
+                hasChars = false;
+            }
+            else if (c != '\r')
+            {
+                hasChars = true;
+            }
+        }
+    }
+
+    if (hasChars)
+        count++;
+
+    qf.close();
+    return count;
+}
+
+static void SDTraccarQueue_initLocked()
+{
+    if (!sdReady)
+    {
+        tqInitialized = false;
+        tqCount = 0;
+        return;
+    }
+
+    if (!SD.exists(TRACCAR_QUEUE_PATH))
+    {
+        if (SD.exists(TRACCAR_POS_PATH))
+            SD.remove(TRACCAR_POS_PATH);
+
+        tqReadOffset  = 0;
+        tqFileSize    = 0;
+        tqCount       = 0;
+        tqInitialized = true;
+        return;
+    }
+
+    File qf = SD.open(TRACCAR_QUEUE_PATH, FILE_READ);
+    if (!qf)
+    {
+        sdReady = false;
+        tqInitialized = false;
+        tqCount = 0;
+        return;
+    }
+
+    tqFileSize = static_cast<uint32_t>(qf.size());
+    qf.close();
+
+    tqReadOffset = SDTraccarQueue_loadPosLocked();
+    if (tqReadOffset >= tqFileSize)
+    {
+        SDTraccarQueue_resetLocked();
+        tqInitialized = true;
+        return;
+    }
+
+    tqCount = SDTraccarQueue_countRemainingLocked();
+    tqInitialized = true;
+}
+
+bool SDCard_traccarEnqueue(const String& query)
+{
+    if (query.length() == 0 || query.length() > TRACCAR_QUEUE_LINE_MAX)
+        return false;
+
+    if (!SD_lock())
+        return false;
+
+    if (!SD_ensureMountedLocked())
+    {
+        SD_unlock();
+        return false;
+    }
+
+    if (!tqInitialized)
+    {
+        SDTraccarQueue_initLocked();
+        if (!tqInitialized)
+        {
+            SD_unlock();
+            return false;
+        }
+    }
+
+    // 既読で空になっている場合は先頭から再利用する
+    if (tqFileSize > 0 && tqReadOffset >= tqFileSize)
+        SDTraccarQueue_resetLocked();
+
+    const size_t needBytes = query.length() + 1;
+    if (tqFileSize + needBytes > TRACCAR_QUEUE_MAX_BYTES)
+    {
+        SD_unlock();
+        return false;
+    }
+
+    File qf = SD.open(TRACCAR_QUEUE_PATH, FILE_APPEND);
+    if (!qf)
+    {
+        sdReady = false;
+        tqInitialized = false;
+        SD_unlock();
+        return false;
+    }
+
+    size_t written = qf.write(reinterpret_cast<const uint8_t*>(query.c_str()), query.length());
+    written += qf.write('\n');
+    qf.close();
+
+    if (written != needBytes)
+    {
+        sdReady = false;
+        tqInitialized = false;
+        SD_unlock();
+        return false;
+    }
+
+    tqFileSize += static_cast<uint32_t>(written);
+    tqCount++;
+    SD_unlock();
+    return true;
+}
+
+bool SDCard_traccarPeek(String& outQuery, uint32_t& outNextOffset)
+{
+    outQuery = "";
+    outNextOffset = 0;
+
+    if (!tqInitialized && !sdReady)
+        return false;
+
+    if (!SD_lock())
+        return false;
+
+    if (!SD_ensureMountedLocked())
+    {
+        SD_unlock();
+        return false;
+    }
+
+    if (!tqInitialized)
+    {
+        SDTraccarQueue_initLocked();
+        if (!tqInitialized)
+        {
+            SD_unlock();
+            return false;
+        }
+    }
+
+    if (tqReadOffset >= tqFileSize)
+    {
+        if (tqFileSize > 0)
+            SDTraccarQueue_resetLocked();
+        SD_unlock();
+        return false;
+    }
+
+    File qf = SD.open(TRACCAR_QUEUE_PATH, FILE_READ);
+    if (!qf)
+    {
+        sdReady = false;
+        tqInitialized = false;
+        SD_unlock();
+        return false;
+    }
+
+    if (!qf.seek(tqReadOffset))
+    {
+        qf.close();
+        SDTraccarQueue_resetLocked();
+        SD_unlock();
+        return false;
+    }
+
+    String line;
+    line.reserve(256);
+
+    uint32_t pos = tqReadOffset;
+    bool gotAny = false;
+
+    while (qf.available())
+    {
+        int ch = qf.read();
+        if (ch < 0)
+            break;
+
+        pos++;
+
+        if (ch == '\n')
+        {
+            if (line.length() > 0)
+            {
+                gotAny = true;
+                break;
+            }
+            // 空行は読み飛ばす
+            tqReadOffset = pos;
+            continue;
+        }
+
+        if (ch == '\r')
+            continue;
+
+        if (line.length() < TRACCAR_QUEUE_LINE_MAX)
+            line += static_cast<char>(ch);
+    }
+
+    qf.close();
+
+    if (!gotAny && line.length() > 0)
+        gotAny = true;
+
+    if (!gotAny)
+    {
+        if (pos >= tqFileSize)
+            SDTraccarQueue_resetLocked();
+        SD_unlock();
+        return false;
+    }
+
+    outQuery = std::move(line);
+    outNextOffset = pos;
+    SD_unlock();
+    return true;
+}
+
+bool SDCard_traccarCommit(uint32_t nextOffset)
+{
+    if (!SD_lock())
+        return false;
+
+    if (!SD_ensureMountedLocked())
+    {
+        SD_unlock();
+        return false;
+    }
+
+    if (!tqInitialized)
+    {
+        SDTraccarQueue_initLocked();
+        if (!tqInitialized)
+        {
+            SD_unlock();
+            return false;
+        }
+    }
+
+    if (nextOffset > tqFileSize)
+        nextOffset = tqFileSize;
+
+    if (nextOffset >= tqFileSize)
+    {
+        SDTraccarQueue_resetLocked();
+    }
+    else
+    {
+        tqReadOffset = nextOffset;
+        SDTraccarQueue_savePosLocked(tqReadOffset);
+        if (tqCount > 0)
+            tqCount--;
+    }
+
+    SD_unlock();
+    return true;
+}
+
+uint32_t SDCard_traccarQueueCount()
+{
+    return tqCount;
+}
 
 static bool SD_ensureMountedLocked()
 {

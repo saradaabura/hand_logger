@@ -67,7 +67,7 @@ struct TraccarConfig
     String   ntpServer2 = "time.google.com";
 
     // --- FreeRTOS ---
-    uint8_t  queueLength    = 32;     // 溜めておける位置情報の数
+    uint16_t queueLength    = 256;    // 溜めておける位置情報の数(一時RAMキュー)
     uint32_t taskStackBytes = 12288;  // HTTPS(TLS)を使うなら大きめに
     uint8_t  taskPriority   = 1;      // loop() と同じ。0にするとIDLEタスクを圧迫するので避ける
 };
