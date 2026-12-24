@@ -492,7 +492,7 @@ static void SDLog_stop()
     logSession = false;
 }
 
-static void SDLog_collect(bool gpsValid, const String& gpsFields)
+static void SDLog_collect(bool gpsValid, const String& gpsFields, uint16_t stepCount)
 {
     if (millis() - lastLogRow < logRowIntervalMs)
         return;
@@ -514,14 +514,20 @@ static void SDLog_collect(bool gpsValid, const String& gpsFields)
     if (ahtValid)
         row += String(ahtHum, 2);
 
+    row += ',';
+    row += String(stepCount);
+
     row += "\r\n";
 
     if (logBuffer.length() + row.length() <= LOG_BUFFER_MAX)
         logBuffer += row;
 }
 
-void SDCard_update(bool recordSwitchOn, bool gpsValid, const String& gpsFields)
+void SDCard_update(bool recordSwitchOn, bool gpsValid, const String& gpsFields, uint16_t stepCount)
 {
+    // 画面表示・Traccar属性用に記録OFF中も温湿度を更新する
+    AHT_poll();
+
     if (recordSwitchOn && !logSession)
         SDLog_start();
     else if (!recordSwitchOn && logSession)
@@ -529,9 +535,7 @@ void SDCard_update(bool recordSwitchOn, bool gpsValid, const String& gpsFields)
 
     if (logSession)
     {
-        AHT_poll();
-
-        SDLog_collect(gpsValid, gpsFields);
+        SDLog_collect(gpsValid, gpsFields, stepCount);
 
         if (millis() - lastFlush >= logFlushIntervalMs)
             SDLog_dispatch(LOG_JOB_WRITE);
@@ -547,6 +551,16 @@ void SDCard_update(bool recordSwitchOn, bool gpsValid, const String& gpsFields)
         if (sdMcp)
             sdMcp->digitalWrite(MCP_PIN_SD_LED, ledOn ? HIGH : LOW);
     }
+}
+
+bool SDCard_getEnv(float& tempC, float& humPct)
+{
+    if (!ahtValid)
+        return false;
+
+    tempC = ahtTemp;
+    humPct = ahtHum;
+    return true;
 }
 
 String SDCard_statusText()

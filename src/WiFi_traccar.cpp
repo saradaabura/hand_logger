@@ -1,4 +1,5 @@
 #include "WiFi_traccar.h"
+#include "SDcard.h"
 
 #include <WiFi.h>
 #include <WiFiClient.h>
@@ -295,31 +296,52 @@ static int httpSend(const String& query)
 //      4xxなどサーバーが拒否 → 再送しても無駄なので捨てる
 // =====================================================
 
+static void drainQueueToSd()
+{
+    if (!sendQueue)
+        return;
+
+    String* queued = nullptr;
+    while (xQueueReceive(sendQueue, &queued, 0) == pdTRUE)
+    {
+        if (queued)
+        {
+            if (!SDCard_traccarEnqueue(*queued))
+            {
+                // SD利用不可時はRAMへ戻せない先頭データとして破棄カウント
+                statDropped++;
+            }
+            delete queued;
+            queued = nullptr;
+        }
+    }
+}
+
 static void traccarTask(void* arg)
 {
-    String*  current     = nullptr;
-    uint32_t backoffMs   = 2000;
-    uint32_t lastBeginMs = 0;
-    bool     wasUp       = false;
-    bool     radioStarted = false;
+    String*  current       = nullptr;
+    bool     currentFromSd = false;
+    uint32_t currentNextOffset = 0;
+    uint32_t backoffMs     = 2000;
+    uint32_t lastBeginMs   = 0;
+    bool     wasUp         = false;
+    bool     radioStarted  = false;
 
     for (;;)
     {
-        // OFF中は無線を停止し、送信待ちデータを破棄する。
+        // OFF中は無線を停止し、未送信データはSDへ退避する。
         if (!wifiEnabled)
         {
             if (current)
             {
+                if (!currentFromSd && !SDCard_traccarEnqueue(*current))
+                    statDropped++;
                 delete current;
                 current = nullptr;
+                currentFromSd = false;
             }
 
-            String* queued = nullptr;
-            while (sendQueue && xQueueReceive(sendQueue, &queued, 0) == pdTRUE)
-            {
-                delete queued;
-                queued = nullptr;
-            }
+            drainQueueToSd();
 
             if (radioStarted)
             {
@@ -357,6 +379,21 @@ static void traccarTask(void* arg)
                 Serial.println("Traccar: Wi-Fi切断");
             }
 
+            // 未接続中に溜まったデータはSDへ退避し、電源断や上限超過による欠損を防ぐ。
+            if (current && !currentFromSd)
+            {
+                if (SDCard_traccarEnqueue(*current))
+                {
+                    delete current;
+                    current = nullptr;
+                    currentFromSd = false;
+                }
+            }
+            if (sendQueue && uxQueueMessagesWaiting(sendQueue) > 0)
+            {
+                drainQueueToSd();
+            }
+
             if (millis() - lastBeginMs >= cfg.wifiRetryMs)
             {
                 Serial.println("Traccar: Wi-Fi再接続");
@@ -382,12 +419,30 @@ static void traccarTask(void* arg)
                 configTime(0, 0, cfg.ntpServer1.c_str(), cfg.ntpServer2.c_str());
         }
 
-        // ---- 送信するものを取り出す(接続監視のため最大1秒で起きる) ----
+        // ---- 送信するものを取り出す(FIFO維持のためSDキューを優先) ----
         if (!current)
         {
-            if (xQueueReceive(sendQueue, &current, pdMS_TO_TICKS(1000)) != pdTRUE)
+            String sdLine;
+            uint32_t nextOff = 0;
+            if (SDCard_traccarPeek(sdLine, nextOff))
+            {
+                current = new (std::nothrow) String(std::move(sdLine));
+                if (!current)
+                {
+                    vTaskDelay(pdMS_TO_TICKS(200));
+                    continue;
+                }
+                currentFromSd = true;
+                currentNextOffset = nextOff;
+            }
+            else if (xQueueReceive(sendQueue, &current, pdMS_TO_TICKS(1000)) == pdTRUE)
+            {
+                currentFromSd = false;
+            }
+            else
             {
                 current = nullptr;
+                currentFromSd = false;
                 continue;
             }
         }
@@ -399,8 +454,11 @@ static void traccarTask(void* arg)
         if (code >= 200 && code < 300)
         {
             statSent++;
+            if (currentFromSd)
+                SDCard_traccarCommit(currentNextOffset);
             delete current;
             current = nullptr;
+            currentFromSd = false;
             backoffMs = 2000;
         }
         else if (code < 0 || code >= 500)
@@ -415,6 +473,10 @@ static void traccarTask(void* arg)
                 Serial.printf("Traccar: サーバーエラー HTTP %d (%lu ms後に再送)\n",
                               code, (unsigned long)backoffMs);
 
+            // 再送待ちの間にRAMキューが溢れないようSDへ退避する。
+            if (sendQueue && uxQueueMessagesWaiting(sendQueue) > 0)
+                drainQueueToSd();
+
             uint32_t waitStarted = millis();
             while (wifiEnabled && millis() - waitStarted < backoffMs)
                 vTaskDelay(pdMS_TO_TICKS(200));
@@ -426,8 +488,11 @@ static void traccarTask(void* arg)
         {
             statFailed++;
             Serial.printf("Traccar: HTTP %d で拒否されたため破棄します\n", code);
+            if (currentFromSd)
+                SDCard_traccarCommit(currentNextOffset);
             delete current;
             current = nullptr;
+            currentFromSd = false;
         }
     }
 }
@@ -584,7 +649,8 @@ TraccarStatus WiFiTraccar_getStatus()
     TraccarStatus s;
 
     s.wifiConnected = wifiEnabled && wifiUp;
-    s.queued        = sendQueue ? (uint32_t)uxQueueMessagesWaiting(sendQueue) : 0;
+    s.queued        = (sendQueue ? (uint32_t)uxQueueMessagesWaiting(sendQueue) : 0) +
+                      SDCard_traccarQueueCount();
     s.sent          = statSent;
     s.failed        = statFailed;
     s.dropped       = statDropped;
