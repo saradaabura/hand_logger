@@ -505,3 +505,10 @@ void Display_drawConfigMenu(const char* const* labels,
     mprint(0, 57, editing ? "S1:OK S2/3:CHANGE" : "S1:EDIT S2/3:MOVE");
     canvas.pushSprite(0, 0);
 }
+
+void sleep_mode()
+{
+    if (!displayReady) return;
+    canvas.fillScreen(TFT_BLACK);
+    canvas.pushSprite(0, 0);
+}

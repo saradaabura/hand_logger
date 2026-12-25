@@ -112,7 +112,17 @@ static void get2write_ep(){
     Serial.println("エフェメリス処理終了");
 }
 
-int last_press_ms = 0;
+// 最後にキー操作があった時刻とOLEDの省電力状態
+static uint32_t last_press_ms = 0;
+static constexpr uint32_t DISPLAY_SLEEP_TIMEOUT_MS = 10000;
+static constexpr uint32_t DISPLAY_REFRESH_MS = 100;
+static constexpr uint32_t INPUT_POLL_INTERVAL_MS = 10;
+
+static bool displaySleeping = false;
+static uint32_t lastDisplay = 0;
+
+// Display.cpp側でLovyanGFXのインスタンスに対して実装する
+void Display_setPowerSave(bool enable);
 
 static void Input_poll()
 {
@@ -123,20 +133,23 @@ static void Input_poll()
     static bool selectDown = false;
     static bool selectLongDone = false;
     static uint32_t selectDownAt = 0;
+
     static bool upWasPressed = false;
-    static bool upLongDone = false;
-    static uint32_t upDownAt = 0;
+
     static bool downWasPressed = false;
     static bool downLongDone = false;
     static uint32_t downDownAt = 0;
 
+    const uint32_t now = millis();
 
-    if (millis() - lastPoll < 20)
+    if (now - lastPoll < INPUT_POLL_INTERVAL_MS)
         return;
-    lastPoll = millis();
 
-    uint8_t port = mcp.readGPIOA();
-    uint8_t agree = (uint8_t)~(port ^ prevPort);
+    lastPoll = now;
+
+    const uint8_t port = mcp.readGPIOA();
+    const uint8_t agree = (uint8_t)~(port ^ prevPort);
+
     prevPort = port;
     stableBits = (uint8_t)((stableBits & ~agree) | (port & agree));
 
@@ -146,41 +159,29 @@ static void Input_poll()
     const bool upPressed = !(stableBits & (1 << MCP_PIN_UP_KEY));
     const bool downPressed = !(stableBits & (1 << MCP_PIN_DOWN_KEY));
 
+    // いずれかのキーが押されている間はスリープタイマーを更新
     if (selectPressed || upPressed || downPressed)
-    {
-        last_press_ms = millis();
-    }
-    // SW2: 上
-    if (ConfigMenu_isOpen() && upPressed && !upWasPressed)
-    {
-        ConfigMenu_move(-1);
-    }
+        last_press_ms = now;
 
-    if (upPressed && !upWasPressed) {
-        upDownAt = millis();
-        upLongDone = false;
-
-    if (ConfigMenu_isOpen())
+    // SW2: 上（押した瞬間に1回だけ移動）
+    if (upPressed && !upWasPressed && ConfigMenu_isOpen())
         ConfigMenu_move(-1);
-    }
 
     upWasPressed = upPressed;
 
-
-    // SW3: 下・長押し
+    // SW3: 下（押した瞬間にメニューを1つ移動）
     if (downPressed && !downWasPressed)
     {
-        downDownAt = millis();
+        downDownAt = now;
         downLongDone = false;
 
-        // メニュー表示中は下へ移動
         if (ConfigMenu_isOpen())
             ConfigMenu_move(1);
     }
 
-    // 長押し判定
+    // SW3: 長押しSOS
     if (downPressed && !downLongDone &&
-        millis() - downDownAt >= KEY_LONG_PRESS_MS)
+        now - downDownAt >= KEY_LONG_PRESS_MS)
     {
         downLongDone = true;
 
@@ -190,16 +191,17 @@ static void Input_poll()
 
     downWasPressed = downPressed;
 
-    // SW1: 短押しはページ切替または決定、長押しはメニュー開閉/戻る。
+    // SW1: 短押しはページ切替または決定
     if (selectPressed && !selectDown)
     {
         selectDown = true;
         selectLongDone = false;
-        selectDownAt = millis();
+        selectDownAt = now;
     }
     else if (!selectPressed && selectDown)
     {
         selectDown = false;
+
         if (!selectLongDone)
         {
             if (ConfigMenu_isOpen())
@@ -209,10 +211,12 @@ static void Input_poll()
         }
     }
 
+    // SW1: 長押しはメニュー開閉または戻る
     if (selectDown && !selectLongDone &&
-        millis() - selectDownAt >= KEY_LONG_PRESS_MS)
+        now - selectDownAt >= KEY_LONG_PRESS_MS)
     {
         selectLongDone = true;
+
         if (ConfigMenu_isOpen())
             ConfigMenu_back();
         else
@@ -543,6 +547,10 @@ void setup()
     Bluetooth_setEnabled(appSettings.bluetoothEnabled);
 
     Display_showMessage("ALL OK");
+    Display_setPowerSave(false);
+    displaySleeping = false;
+    last_press_ms = millis();
+    lastDisplay = 0;
 
     Serial.println("========================");
     Serial.println("SYSTEM READY");
@@ -551,11 +559,31 @@ void setup()
 
 void loop()
 {
+    // GPS受信処理より先にキーを確認し、操作の遅れを抑える
+    Input_poll();
+
+    // 最後のキー操作から10秒経過したらOLEDだけを消灯する
+    const uint32_t now = millis();
+    const bool shouldSleep =
+        (uint32_t)(now - last_press_ms) >= DISPLAY_SLEEP_TIMEOUT_MS;
+
+    if (shouldSleep != displaySleeping)
+    {
+        displaySleeping = shouldSleep;
+        Display_setPowerSave(displaySleeping);
+
+        // 復帰後は次の描画で直ちに画面を更新する
+        if (!displaySleeping)
+            lastDisplay = 0;
+    }
 
     bool gpsReceiving = false;
 
     while (gpsuart.available())
     {
+        // GPS受信データが多い場合も、受信処理中にキーを確認する
+        Input_poll();
+
         char c = (char)gpsuart.read();
         gpsReceiving = true;
         if (c == '\n')
@@ -596,7 +624,6 @@ void loop()
     }
 
     mcp.digitalWrite(8, gpsReceiving ? HIGH : LOW);
-    Input_poll();
     SDCard_update(recSwitchOn, gpsValid, gpsFields, step_count);
 
     float envTempC = 0.0f;
@@ -622,12 +649,13 @@ void loop()
         p.addInt("steps", step_count);
         WiFiTraccar_send(p);                               // キューに積むだけで即戻る
     }
-    // OLED描画
-    if (!(millis() - last_press_ms < 10000)) {
-        static uint32_t lastDisplay = 0;
-        if (millis() - lastDisplay < 250)
-            return;
+    // OLED描画（スリープ中は描画しない）
+    if (!displaySleeping &&
+        (lastDisplay == 0 ||
+         millis() - lastDisplay >= DISPLAY_REFRESH_MS))
+    {
         lastDisplay = millis();
+
         DisplayData screen;
         screen.mode = uiMode;
         screen.rmcAvailable = static_cast<bool>(gps.RMC);
@@ -658,37 +686,38 @@ void loop()
         screen.satellites = sats;
         screen.satelliteCount = MAX_SATS;
         screen.statusText = SDCard_statusText();
+
         TraccarStatus traccarStatus = WiFiTraccar_getStatus();
         screen.traccarQueued = traccarStatus.queued;
         screen.wifistatusText = traccarStateText(traccarStatus);
-        // 設定メニュー用の処理
+
         if (ConfigMenu_isOpen())
-        {
             ConfigMenu_draw();
-        }
         else
-        {
-            Display_draw(screen);
-        }
+            sleep_mode();
     }
+
     if (mems_event)
     {
         mems_event = 0;
         LSM6DSV16X_Event_Status_t status;
-    LSM6DSV16X.Get_X_Event_Status(&status);
+        LSM6DSV16X.Get_X_Event_Status(&status);
 
-    if (status.StepStatus) {
-      LSM6DSV16X.Get_Step_Count(&step_count);
-      snprintf(report, sizeof(report), "Step counter: %d", step_count);
-      Serial.println(report);
+        if (status.StepStatus)
+        {
+            LSM6DSV16X.Get_Step_Count(&step_count);
+            snprintf(report, sizeof(report), "Step counter: %d", step_count);
+            Serial.println(report);
+        }
     }
-  }
-  // Print the step counter in any case every 3000 ms
-  uint32_t current_tick = millis();
-  if ((current_tick - previous_tick) >= 3000) {
-    LSM6DSV16X.Get_Step_Count(&step_count);
-    snprintf(report, sizeof(report), "Step counter: %d", step_count);
-    Serial.println(report);
-    previous_tick = millis();
-  }
+
+    // 歩数カウンターを3秒ごとに更新
+    const uint32_t current_tick = millis();
+    if (current_tick - previous_tick >= 3000)
+    {
+        LSM6DSV16X.Get_Step_Count(&step_count);
+        snprintf(report, sizeof(report), "Step counter: %d", step_count);
+        Serial.println(report);
+        previous_tick = current_tick;
+    }
 }
