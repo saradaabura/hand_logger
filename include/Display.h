@@ -90,4 +90,4 @@ void Display_drawConfigMenu(const char* const* labels,
                             uint8_t selected,
                             bool editing);
 
-void sleep_mode();
+void Display_powerSave(bool enable);

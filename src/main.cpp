@@ -694,7 +694,7 @@ void loop()
         if (ConfigMenu_isOpen())
             ConfigMenu_draw();
         else
-            sleep_mode();
+            Display_draw(screen);
     }
 
     if (mems_event)

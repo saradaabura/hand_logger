@@ -506,9 +506,14 @@ void Display_drawConfigMenu(const char* const* labels,
     canvas.pushSprite(0, 0);
 }
 
-void sleep_mode()
+void Display_setPowerSave(bool enable)
 {
-    if (!displayReady) return;
-    canvas.fillScreen(TFT_BLACK);
-    canvas.pushSprite(0, 0);
+    if (enable)
+    {
+        display.powerSaveOn();
+    }
+    else
+    {
+        display.powerSaveOff();
+    }
 }
