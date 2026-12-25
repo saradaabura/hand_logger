@@ -112,6 +112,8 @@ static void get2write_ep(){
     Serial.println("エフェメリス処理終了");
 }
 
+int last_press_ms = 0;
+
 static void Input_poll()
 {
     static uint32_t lastPoll = 0;
@@ -144,6 +146,10 @@ static void Input_poll()
     const bool upPressed = !(stableBits & (1 << MCP_PIN_UP_KEY));
     const bool downPressed = !(stableBits & (1 << MCP_PIN_DOWN_KEY));
 
+    if (selectPressed || upPressed || downPressed)
+    {
+        last_press_ms = millis();
+    }
     // SW2: 上
     if (ConfigMenu_isOpen() && upPressed && !upWasPressed)
     {
@@ -320,6 +326,7 @@ static void Send_SOS_traccar()
         p.addInt("satellites", gps.GSV.num_satellites);
         p.addText("alarm", "sos");
         WiFiTraccar_send(p);
+    Serial.println("SOS送信(ユーザ操作)");
 }
 
 #define MAX_SATS 64
@@ -616,43 +623,44 @@ void loop()
         WiFiTraccar_send(p);                               // キューに積むだけで即戻る
     }
     // OLED描画
-    static uint32_t lastDisplay = 0;
-    if (millis() - lastDisplay < 250)
-        return;
-    lastDisplay = millis();
-    DisplayData screen;
-    screen.mode = uiMode;
-    screen.rmcAvailable = static_cast<bool>(gps.RMC);
-    screen.latitude = gps.RMC.latitude;
-    screen.longitude = gps.RMC.longitude;
-    screen.speedOverGround = gps.RMC.speed_over_ground;
-    screen.courseOverGround = gps.RMC.course_over_ground;
-    screen.localDateTime = gps.RMC.local_datetime;
-    screen.datetimeValid = gps.RMC.datetime_valid;
-    screen.gsaAvailable = static_cast<bool>(gps.GSA);
-    screen.fixStatus = gps.GSA.fix_status;
-    screen.fixSelect = gps.GSA.fix_select;
-    screen.view_satellites = gps.GSV.num_satellites;
-    screen.using_satellite = gps.GSA.satellites_used.size();
-    screen.navFresh = Nav_isFresh();
-    screen.navLat = navLat;
-    screen.navLon = navLon;
-    screen.navSpeedKmh = navSpeedKmh;
-    screen.navCourse = navCourse;
-    screen.navCourseValid = navCourseValid;
-    screen.odoMeters = odoMeters;
-    screen.envValid = envValid;
-    screen.tempC = envTempC;
-    screen.humPct = envHumPct;
-    screen.stepCount = step_count;
-    screen.trackPoints = trackPts;
-    screen.trackCount = trackCount;
-    screen.satellites = sats;
-    screen.satelliteCount = MAX_SATS;
-    screen.statusText = SDCard_statusText();
-    TraccarStatus traccarStatus = WiFiTraccar_getStatus();
-    screen.traccarQueued = traccarStatus.queued;
-    screen.wifistatusText = traccarStateText(traccarStatus);
+    if (!(millis() - last_press_ms < 10000)) {
+        static uint32_t lastDisplay = 0;
+        if (millis() - lastDisplay < 250)
+            return;
+        lastDisplay = millis();
+        DisplayData screen;
+        screen.mode = uiMode;
+        screen.rmcAvailable = static_cast<bool>(gps.RMC);
+        screen.latitude = gps.RMC.latitude;
+        screen.longitude = gps.RMC.longitude;
+        screen.speedOverGround = gps.RMC.speed_over_ground;
+        screen.courseOverGround = gps.RMC.course_over_ground;
+        screen.localDateTime = gps.RMC.local_datetime;
+        screen.datetimeValid = gps.RMC.datetime_valid;
+        screen.gsaAvailable = static_cast<bool>(gps.GSA);
+        screen.fixStatus = gps.GSA.fix_status;
+        screen.fixSelect = gps.GSA.fix_select;
+        screen.view_satellites = gps.GSV.num_satellites;
+        screen.using_satellite = gps.GSA.satellites_used.size();
+        screen.navFresh = Nav_isFresh();
+        screen.navLat = navLat;
+        screen.navLon = navLon;
+        screen.navSpeedKmh = navSpeedKmh;
+        screen.navCourse = navCourse;
+        screen.navCourseValid = navCourseValid;
+        screen.odoMeters = odoMeters;
+        screen.envValid = envValid;
+        screen.tempC = envTempC;
+        screen.humPct = envHumPct;
+        screen.stepCount = step_count;
+        screen.trackPoints = trackPts;
+        screen.trackCount = trackCount;
+        screen.satellites = sats;
+        screen.satelliteCount = MAX_SATS;
+        screen.statusText = SDCard_statusText();
+        TraccarStatus traccarStatus = WiFiTraccar_getStatus();
+        screen.traccarQueued = traccarStatus.queued;
+        screen.wifistatusText = traccarStateText(traccarStatus);
 
     // 設定メニュー用の処理
     if (ConfigMenu_isOpen())

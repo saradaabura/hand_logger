@@ -423,7 +423,7 @@ void UI_drawEnv(const DisplayData& data)
     snprintf(buf, sizeof(buf), "%u", (unsigned)data.stepCount);
     mprint(44, 44, buf);
 
-    mprint(76, 44, "マチ:");
+    mprint(76, 44, "バッファ:");
     snprintf(buf, sizeof(buf), "%lu", (unsigned long)data.traccarQueued);
     mprint(102, 44, buf);
 }
