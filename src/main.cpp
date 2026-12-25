@@ -661,15 +661,15 @@ void loop()
         TraccarStatus traccarStatus = WiFiTraccar_getStatus();
         screen.traccarQueued = traccarStatus.queued;
         screen.wifistatusText = traccarStateText(traccarStatus);
-
-    // 設定メニュー用の処理
-    if (ConfigMenu_isOpen())
-    {
-        ConfigMenu_draw();
-    }
-    else
-    {
-        Display_draw(screen);
+        // 設定メニュー用の処理
+        if (ConfigMenu_isOpen())
+        {
+            ConfigMenu_draw();
+        }
+        else
+        {
+            Display_draw(screen);
+        }
     }
     if (mems_event)
     {
